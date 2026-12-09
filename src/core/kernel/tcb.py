@@ -41,7 +41,7 @@ def interpretar_lista_eventos(lista_eventos: str, periodo: int, id_tarefa: str =
         )
 
     try:
-        instantes = [int(p.strip()) for p in texto.split(",")]
+        instantes = [int(p.strip()) for p in partes] if (partes := texto.split(",")) else []
     except ValueError:
         raise ValueError(
             f"Tarefa esporádica '{id_tarefa}': lista_eventos '{lista_eventos}' deve conter apenas inteiros separados por vírgula."
@@ -101,7 +101,11 @@ def validar_parametros_tarefa(params: ParametrosTarefa) -> Tuple[str, str, Tuple
     if params.periodo == 0 and params.prazo_relativo < 0:
         raise ValueError("O prazo de uma tarefa aperiódica não pode ser negativo.")
 
-    if not (0 <= params.tempo_ja_executado <= params.duracao):
+    if params.tempo_ja_executado < 0:
+        raise ValueError("O tempo já executado não pode ser negativo.")
+
+    estado_alvo = params.novo_estado.strip().upper()
+    if estado_alvo in ("PRONTA", "EXECUTANDO", "SUSPENSA") and params.tempo_ja_executado > params.duracao:
         raise ValueError(
             f"O tempo já executado ({params.tempo_ja_executado}) deve estar entre 0 e a duração ({params.duracao})."
         )

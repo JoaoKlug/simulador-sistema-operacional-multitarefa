@@ -6,6 +6,10 @@ from core.processos.estado_tarefa import EstadoTarefa
 EPSILON: float = 1e-9
 
 
+def _janela_efetiva(t: TCB) -> int:
+    return min(t.periodo, t.prazo_relativo) if t.prazo_relativo > 0 else t.periodo
+
+
 def avaliar_admissao_tarefa(
     tarefas_existentes: List[TCB],
     candidata: TCB,
@@ -72,33 +76,39 @@ def _validar_nivel_cpu(conjunto: List[TCB], algoritmo: str, qtde_cpus: int) -> O
     if not carga_cpu:
         return None
 
+    densidades = [t.duracao / _janela_efetiva(t) for t in carga_cpu]
+    u_total = sum(densidades)
+    u_max = max(densidades)
+    teto_multicore = qtde_cpus - (qtde_cpus - 1) * u_max
+
     if algoritmo.strip().lower() == "edf":
-        u_total = sum(t.duracao / t.periodo for t in carga_cpu)
-        if u_total > qtde_cpus + EPSILON:
-            return f"utilização EDF na CPU ({u_total:.3f}) excede o limite ({qtde_cpus:.3f})."
+        if u_total > teto_multicore + EPSILON:
+            return f"utilização/densidade EDF na CPU ({u_total:.3f}) excede o limite ({teto_multicore:.3f})."
         return None
 
     servidores_ds = [t for t in carga_cpu if t.tipo_servidor == "DS"]
     if servidores_ds:
-        u_ds = sum(t.duracao / t.periodo for t in servidores_ds)
+        u_ds = sum(t.duracao / _janela_efetiva(t) for t in servidores_ds)
         if u_ds > qtde_cpus + EPSILON:
             return f"utilização dos servidores DS ({u_ds:.3f}) excede {qtde_cpus:.3f}."
         outros = [t for t in carga_cpu if t.tipo_servidor != "DS"]
         if not outros:
             return None
         n = len(outros)
-        u_outros = sum(t.duracao / t.periodo for t in outros)
+        u_outros = sum(t.duracao / _janela_efetiva(t) for t in outros)
         u_ds_norm = u_ds / qtde_cpus
-        limite = qtde_cpus * n * (((u_ds_norm + 2.0) / (2.0 * u_ds_norm + 1.0)) ** (1.0 / n) - 1.0)
-        if u_outros > limite + EPSILON:
-            return f"utilização RM+DS ({u_outros:.3f}) excede o limite ({limite:.3f}) com U_DS={u_ds:.3f}."
+        limite_ds = qtde_cpus * n * (((u_ds_norm + 2.0) / (2.0 * u_ds_norm + 1.0)) ** (1.0 / n) - 1.0)
+        if u_outros > limite_ds + EPSILON or u_total > teto_multicore + EPSILON:
+            limite_efetivo = min(limite_ds, max(0.0, teto_multicore - u_ds))
+            return f"utilização RM+DS ({u_outros:.3f}) excede o limite ({limite_efetivo:.3f}) com U_DS={u_ds:.3f}."
         return None
 
-    u_total = sum(t.duracao / t.periodo for t in carga_cpu)
     periodos = sorted(t.periodo for t in carga_cpu)
-    harmonicos = all(p % periodos[0] == 0 for p in periodos)
+    prazos_integrais = all(t.prazo_relativo >= t.periodo for t in carga_cpu)
+    harmonicos = prazos_integrais and all(p2 % p1 == 0 for p1, p2 in zip(periodos, periodos[1:]))
     n = len(carga_cpu)
-    limite = float(qtde_cpus) if harmonicos else qtde_cpus * n * (2.0 ** (1.0 / n) - 1.0)
+    limite_rm = float(qtde_cpus) if harmonicos else qtde_cpus * n * (2.0 ** (1.0 / n) - 1.0)
+    limite = min(limite_rm, teto_multicore)
     if u_total > limite + EPSILON:
         return f"utilização RM na CPU ({u_total:.3f}) excede o limite ({limite:.3f}) para n={n}."
     return None
@@ -124,9 +134,7 @@ def _validar_nivel_servidores(conjunto: List[TCB], candidata: TCB, qtde_cpus: in
                 f"({u_esp:.3f}) excede a capacidade dos servidores ({u_serv:.3f})."
             )
 
-    folga_cpu = qtde_cpus - sum(t.duracao / t.periodo for t in conjunto if t.eh_periodica)
-    tem_bs = any(s.tipo_servidor == "BS" for s in servidores)
-
+    folga_cpu = qtde_cpus - sum(t.duracao / _janela_efetiva(t) for t in conjunto if t.eh_periodica)
     for tarefa in aperiodicas:
         if tarefa.prazo_relativo <= 0:
             continue
@@ -136,11 +144,33 @@ def _validar_nivel_servidores(conjunto: List[TCB], candidata: TCB, qtde_cpus: in
                 f"Tarefa aperiódica '{tarefa.id_tarefa}' bloqueada: demanda C/D ({densidade:.3f}) "
                 f"excede a folga disponível após as tarefas periódicas ({folga_cpu:.3f})."
             )
-        if not tem_bs:
-            cap_janela = sum(math.ceil(tarefa.prazo_relativo / s.periodo) * s.duracao for s in servidores)
-            if tarefa.duracao > cap_janela:
+
+        fim_prazo = tarefa.instante_ingresso + tarefa.prazo_relativo
+        ini_prazo = tarefa.instante_ingresso
+        servidores_ativos = [s for s in servidores if s.instante_ingresso < fim_prazo]
+        if not any(s.tipo_servidor == "BS" for s in servidores_ativos):
+            cap_janela = sum(
+                min(
+                    janela,
+                    math.ceil(janela / s.periodo) * s.duracao,
+                )
+                for s in servidores_ativos
+                if (janela := min(tarefa.prazo_relativo, fim_prazo - s.instante_ingresso)) > 0
+            )
+            demanda_aper = sum(
+                a.duracao
+                for a in aperiodicas
+                if a.prazo_relativo > 0
+                and a.instante_ingresso < fim_prazo
+                and (a.instante_ingresso + a.prazo_relativo) > ini_prazo
+            )
+            demanda_esp = sum(
+                e.duracao * sum(1 for ev in e.eventos_esporadicos if ini_prazo <= e.instante_ingresso + ev < fim_prazo)
+                for e in esporadicas
+            )
+            if demanda_aper + demanda_esp > cap_janela:
                 return (
-                    f"Tarefa aperiódica '{tarefa.id_tarefa}' bloqueada: duração ({tarefa.duracao}) "
-                    f"excede a capacidade dos servidores dentro do prazo ({cap_janela})."
+                    f"Tarefa aperiódica '{tarefa.id_tarefa}' bloqueada: demanda acumulada na janela "
+                    f"({demanda_aper + demanda_esp}) excede a capacidade dos servidores ativos até o prazo ({cap_janela})."
                 )
     return None

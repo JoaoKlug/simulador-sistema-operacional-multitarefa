@@ -3,6 +3,7 @@ from typing import List, Optional, Set, Tuple
 from core.hardware import CPU, Hardware
 from core.kernel.escalonabilidade import avaliar_admissao_tarefa, filtrar_tarefas_escalonaveis
 from core.kernel.escalonador import validar_algoritmo
+from core.kernel.gerenciador_tarefas import GerenciadorTarefas
 from core.kernel.kernel import Kernel
 from core.kernel.tcb import (
     TCB,
@@ -53,7 +54,7 @@ class SistemaOperacional:
             raise FileNotFoundError(f"Arquivo de configuração não encontrado: {caminho_arquivo}")
 
         try:
-            with open(caminho_arquivo, "r", encoding="utf-8") as f:
+            with open(caminho_arquivo, "r", encoding="utf-8-sig") as f:
                 linhas_brutas = f.readlines()
         except Exception as e:
             raise ValueError(f"Não foi possível ler o arquivo de configuração: {e}")
@@ -61,7 +62,8 @@ class SistemaOperacional:
         linhas_uteis = [
             (idx, limpa)
             for idx, linha in enumerate(linhas_brutas, start=1)
-            if (limpa := linha.strip().replace(" ", "").replace("\t", "").rstrip(";"))
+            if not linha.lstrip().startswith(("#", "//"))
+            and (limpa := linha.strip().replace(" ", "").replace("\t", "").rstrip(";"))
         ]
         if len(linhas_uteis) < 2:
             raise ValueError(
@@ -214,11 +216,7 @@ class SistemaOperacional:
             f"Exec={tcb.tempo_ja_executado}/{tcb.duracao} | P={tcb.periodo} | DL={tcb.prazo_relativo}.",
         )
 
-        if (
-            novo_estado_efetivo == EstadoTarefa.EXECUTANDO
-            and (tcb.eh_periodica or tcb.eh_servidor)
-            and estado_anterior != EstadoTarefa.EXECUTANDO
-        ):
+        if novo_estado_efetivo == EstadoTarefa.EXECUTANDO and tcb.eh_periodica and estado_anterior != EstadoTarefa.EXECUTANDO:
             self._liberar_cpu_da_tarefa(tcb)
             cpu_alvo = next((c for c in self.hardware.cpus if c.tcb_atual is None), self.hardware.cpus[-1])
             if cpu_alvo.tcb_atual is not None and cpu_alvo.tcb_atual.id_tarefa != tcb.id_tarefa:
@@ -290,10 +288,12 @@ class SistemaOperacional:
         tcb.lista_eventos = candidata.lista_eventos
         tcb.eventos_esporadicos = candidata.eventos_esporadicos
         if tcb.eh_servidor:
-            tcb.capacidade_restante = max(0, candidata.duracao - tempo_ja_executado)
+            tcb.capacidade_restante = max(0, candidata.duracao - min(tempo_ja_executado, candidata.duracao))
 
         if novo_estado == EstadoTarefa.NOVA:
             tcb.tempo_ja_executado = 0
+            tcb.execucoes_completadas = 0
+            tcb.indice_evento_atual = 0
             tcb.tick_inicio_ciclo_atual = candidata.instante_ingresso
             tcb.prazo_absoluto_atual = 0
             tcb.sofreu_atraso = False
@@ -303,6 +303,8 @@ class SistemaOperacional:
             tcb.tempo_ja_executado = candidata.duracao
             if not tcb.eh_servidor:
                 tcb.execucoes_completadas = tcb.limite_execucoes
+                if tcb.eh_esporadica:
+                    tcb.indice_evento_atual = len(tcb.eventos_esporadicos)
             tcb.sofreu_atraso = False
             return EstadoTarefa.FINALIZADA
 
@@ -313,8 +315,13 @@ class SistemaOperacional:
                 tcb.tempo_ja_executado = candidata.duracao
                 if tcb.eh_servidor:
                     tcb.capacidade_restante = 0
-                elif tcb.execucoes_completadas >= tcb.limite_execucoes:
-                    return EstadoTarefa.FINALIZADA
+                    if tcb.tipo_servidor == "SS":
+                        tcb.inicio_ativo_ss = None
+                else:
+                    if tcb.eh_esporadica:
+                        tcb.indice_evento_atual = min(len(tcb.eventos_esporadicos), tcb.execucoes_completadas)
+                    if tcb.execucoes_completadas >= tcb.limite_execucoes:
+                        return EstadoTarefa.FINALIZADA
                 if candidata.periodo > 0 and tcb.tick_inicio_ciclo_atual + candidata.periodo <= self.tick_atual:
                     tcb.tick_inicio_ciclo_atual = self.tick_atual
             else:
@@ -323,6 +330,11 @@ class SistemaOperacional:
 
         if tcb.estado in (EstadoTarefa.NOVA, EstadoTarefa.AGUARDANDO, EstadoTarefa.FINALIZADA):
             tcb.tick_inicio_ciclo_atual = self.tick_atual
+            if tcb.eh_esporadica:
+                tcb.indice_evento_atual = min(
+                    len(tcb.eventos_esporadicos),
+                    max(tcb.indice_evento_atual, tcb.execucoes_completadas + 1),
+                )
 
         tcb.tempo_ja_executado = tempo_ja_executado
         tcb.prazo_absoluto_atual = (
@@ -366,6 +378,9 @@ class SistemaOperacional:
     @property
     def nome_algoritmo(self) -> str:
         return self.kernel.algoritmo
+
+    def tem_tarefas_clientes_validas(self) -> bool:
+        return any(GerenciadorTarefas.tarefa_valida(t) and not t.eh_servidor for t in self.tarefas)
 
     def finalizado(self) -> bool:
         return self.kernel.gerenciador_tarefas.todas_finalizadas()

@@ -94,7 +94,12 @@ class ControladorApp:
         self._executar_com_snapshot(lambda so: so.remover_tarefa(id_tarefa))
 
     def avancar_tick(self) -> bool:
-        if not self.so_atual or self.so_atual.finalizado() or self.so_atual.tick_atual >= self.LIMITE_MAXIMO_TICKS:
+        if (
+            not self.so_atual
+            or not self.so_atual.tem_tarefas_clientes_validas()
+            or self.so_atual.finalizado()
+            or self.so_atual.tick_atual >= self.LIMITE_MAXIMO_TICKS
+        ):
             return False
         self.historico.append(copy.deepcopy(self.so_atual))
         self.so_atual.executar_tick()
@@ -107,7 +112,7 @@ class ControladorApp:
         return True
 
     def executar_completo(self) -> bool:
-        if not self.so_atual or not any(t.duracao > 0 and not t.eh_servidor for t in self.so_atual.tarefas):
+        if not self.so_atual or not self.so_atual.tem_tarefas_clientes_validas():
             return True
         while not self.so_atual.finalizado():
             if not self.avancar_tick():
@@ -126,7 +131,12 @@ class ControladorApp:
         tick = so.tick_atual if so else 0
         cpus = so.qtde_cpus if so else self.QTDE_CPUS_PADRAO
         quantum = so.quantum_global if so else self.QUANTUM_PADRAO
-        pode_avancar = bool(so and not so.finalizado() and so.tick_atual < self.LIMITE_MAXIMO_TICKS)
+        pode_avancar = bool(
+            so
+            and so.tem_tarefas_clientes_validas()
+            and not so.finalizado()
+            and so.tick_atual < self.LIMITE_MAXIMO_TICKS
+        )
         ids_num = [int(t.id_tarefa) for t in so.tarefas if t.id_tarefa.isdigit()] if so else []
         proximo_id = str(max(ids_num, default=len(so.tarefas) if so else 0) + 1)
 
