@@ -32,6 +32,8 @@ class JanelaApp(ctk.CTk):
         self.icone_editar_legenda: ctk.CTkImage = FabricaIcones.criar_icone_editar((14, 14))
         self.icone_adicionar: ctk.CTkImage = FabricaIcones.criar_icone_adicionar((20, 20))
         self.icone_adicionar_legenda: ctk.CTkImage = FabricaIcones.criar_icone_adicionar((14, 14))
+        self.icone_remover_card: ctk.CTkImage = FabricaIcones.criar_icone_remover((15, 15))
+        self.icone_remover_legenda: ctk.CTkImage = FabricaIcones.criar_icone_remover((14, 14))
 
         self._configurar_interface()
 
@@ -192,6 +194,19 @@ class JanelaApp(ctk.CTk):
             pady=1,
         ).pack(side="left", padx=3, pady=3)
 
+        ctk.CTkLabel(
+            self.frame_legenda_cards,
+            text=" Remover Tarefa",
+            image=self.icone_remover_legenda,
+            compound="left",
+            font=("Arial", 10, "bold"),
+            fg_color="#C0392B",
+            text_color="white",
+            corner_radius=4,
+            padx=5,
+            pady=1,
+        ).pack(side="left", padx=3, pady=3)
+
         texto_estados = (
             "  |  Cor: Executando  |  Branco: Pronta/Nova"
             "  |  Preto: Suspensa  |  Borda Vermelha: Perda de DeadLine"
@@ -275,7 +290,10 @@ class JanelaApp(ctk.CTk):
             avisos = self.controlador.carregar_arquivo(caminho)
             self.atualizar_interface()
             if avisos:
-                messagebox.showwarning("Tarefas Aperiódicas Ignoradas", "\n\n".join(avisos))
+                messagebox.showwarning(
+                    "Tarefas Bloqueadas no Teste de Escalonabilidade",
+                    "\n\n".join(avisos),
+                )
         except Exception as e:
             messagebox.showerror("Erro ao Carregar Arquivo de Configuração", str(e))
 
@@ -304,13 +322,17 @@ class JanelaApp(ctk.CTk):
             messagebox.showwarning("Aviso", "Nenhuma simulação ativa para exportar.")
             return
 
+        dados_gantt = self.controlador.obter_dados_gantt(para_exportacao=True)
+        if not dados_gantt.tarefas_eixo_y:
+            messagebox.showwarning("Aviso", "Não há tarefas na simulação para exportar.")
+            return
+
         caminho = filedialog.asksaveasfilename(
             title="Exportar Gráfico de Gantt Completo",
             defaultextension=".png",
             filetypes=[("PNG Image", "*.png"), ("JPEG Image", "*.jpg")],
         )
         if caminho:
-            dados_gantt = self.controlador.obter_dados_gantt(para_exportacao=True)
             self.desenhista.exportar_para_arquivo(caminho, dados_gantt)
             messagebox.showinfo("Exportação Concluída", "Gráfico de Gantt completo exportado com sucesso!")
 
@@ -339,6 +361,21 @@ class JanelaApp(ctk.CTk):
         """Abre o diálogo modal para edição manual da tarefa selecionada."""
         self.tooltip.esconder()
         ModaisConfiguracao.abrir_modal_editar_tarefa(self, self.controlador, card, self.atualizar_interface)
+
+    def _confirmar_remover_tarefa(self, id_tarefa: str) -> None:
+        """Solicita confirmação ao usuário e remove a tarefa selecionada."""
+        self.tooltip.esconder()
+        confirmar = messagebox.askyesno(
+            "Remover Tarefa",
+            f"Deseja realmente remover '{id_tarefa}' da simulação?",
+        )
+        if not confirmar:
+            return
+        try:
+            self.controlador.remover_tarefa(id_tarefa)
+            self.atualizar_interface()
+        except Exception as e:
+            messagebox.showerror("Erro ao Remover Tarefa", str(e))
 
     # ------------------------------------------------------------------
     # Atualização Passiva da Tela a partir dos DTOs Tipados
@@ -382,14 +419,14 @@ class JanelaApp(ctk.CTk):
             self._criar_card_tcb_widget(card, cor_fundo)
 
         self.frame_interno_cards.update_idletasks()
-        self.canvas_cards.configure(scrollregion=self.canvas_cards.bbox("all"))
+        self.canvas_cards.configure(scrollregion=self.canvas_cards.bbox("all") or (0, 0, 0, 0))
 
     def _criar_card_tcb_widget(self, card: CardTCBDTO, cor_fundo: str) -> None:
-        """Instancia um cartão individual de TCB com indicador colorido, dados e botão de edição."""
+        """Instancia um cartão individual de TCB com indicador colorido, dados e botões de ação."""
         borda_cor = "#E74C3C" if card.esta_atrasada else "#5D6D7E"
         frame_card = ctk.CTkFrame(
             self.frame_interno_cards,
-            width=172,
+            width=188,
             height=168,
             fg_color=cor_fundo,
             border_width=2 if card.esta_atrasada else 1,
@@ -418,6 +455,20 @@ class JanelaApp(ctk.CTk):
             font=("Arial", 12, "bold"),
             fg_color=cor_fundo,
         ).pack(side="left")
+
+        btn_remover = ctk.CTkButton(
+            frame_topo,
+            text="",
+            image=self.icone_remover_card,
+            width=26,
+            height=24,
+            corner_radius=5,
+            fg_color="#C0392B",
+            hover_color="#922B21",
+            command=lambda tid=card.id_tarefa: self._confirmar_remover_tarefa(tid),
+        )
+        btn_remover.pack(side="right", padx=(3, 0))
+        self.tooltip.associar(btn_remover, f"Remover Tarefa {card.id_tarefa}")
 
         btn_editar = ctk.CTkButton(
             frame_topo,

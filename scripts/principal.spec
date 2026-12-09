@@ -1,11 +1,13 @@
 # -*- mode: python ; coding: utf-8 -*-
+from pathlib import Path
 from PyInstaller.utils.hooks import collect_data_files
 
+RAIZ_PROJETO = Path(SPECPATH).resolve().parent
 datas_ctk = collect_data_files('customtkinter')
 
 a = Analysis(
-    ['src/principal.py'],
-    pathex=['src'],
+    [str(RAIZ_PROJETO / 'src' / 'principal.py')],
+    pathex=[str(RAIZ_PROJETO / 'src')],
     binaries=[],
     datas=datas_ctk,
     hiddenimports=[],
@@ -48,6 +50,6 @@ exe = EXE(
     target_arch=None,
     codesign_identity=None,
     entitlements_file=None,
-    version='version_info.txt',
-    icon='assets/icone_app.ico',
+    version=str(RAIZ_PROJETO / 'scripts' / 'version_info.txt'),
+    icon=str(RAIZ_PROJETO / 'assets' / 'icone_app.ico'),
 )

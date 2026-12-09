@@ -1,36 +1,44 @@
 from dataclasses import dataclass
-from typing import Any, List, Dict, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 from core.sistema_operacional import SistemaOperacional
-from core.kernel.tcb import TCB, ParametrosTarefa
+from core.kernel.tcb import TCB, ParametrosTarefa, chave_ordenacao_id
 from core.logger import obter_caminho_log
 from simulador.simulador import Simulador
 from controlador.dtos import (
-    DadosEdicaoTarefaDTO,
-    DadosCabecalhoDTO,
     CardTCBDTO,
-    SegmentoGanttDTO,
-    MarcadorEventoGanttDTO,
+    DadosCabecalhoDTO,
+    DadosEdicaoTarefaDTO,
     DadosGanttDTO,
+    MarcadorEventoGanttDTO,
+    SegmentoGanttDTO,
 )
 
 
 @dataclass(frozen=True)
 class _EstadoIntervaloTarefa:
     """Estrutura auxiliar interna que agrupa o estado visual de uma tarefa em um intervalo [t, t+1)."""
-    id_tarefa: int
+    id_tarefa: str
     estado_nome: str
     cor_hex: str
     id_cpu: Optional[int]
     atraso: bool
+    estilo_execucao: str
+
+
+def _cor_texto_contraste(cor_hex: str) -> str:
+    """Escolhe texto branco ou preto conforme a luminância da cor de fundo hexadecimal."""
+    limpa = cor_hex.lstrip("#")
+    if len(limpa) != 6:
+        return "black"
+    r, g, b = int(limpa[0:2], 16), int(limpa[2:4], 16), int(limpa[4:6], 16)
+    luminancia = 0.299 * r + 0.587 * g + 0.114 * b
+    return "black" if luminancia > 140 else "white"
 
 
 class ControladorApp:
     """
     Controlador / Presenter da Aplicação (Padrão Passive View / MVP).
-    Faz a mediação entre a GUI (100% Dummy) e o Simulador:
-    - Recebe comandos da interface gráfica.
-    - Orquestra o Simulador.
-    - Converte o estado do Sistema Operacional em DTOs fortemente tipados (@dataclass).
+    Converte o estado do Sistema Operacional em DTOs fortemente tipados (@dataclass).
     """
     NOMES_ALGORITMOS = {
         "rm": "Rate Monotonic",
@@ -41,11 +49,9 @@ class ControladorApp:
         self.simulador: Simulador = Simulador()
 
     def carregar_arquivo(self, caminho_arquivo: str) -> List[str]:
-        """Comanda o carregamento do arquivo .txt e retorna eventuais avisos."""
         return self.simulador.carregar_arquivo(caminho_arquivo)
 
     def configurar_sistema(self, algoritmo: str, quantum: int, qtde_cpus: int) -> None:
-        """Aplica ou inicializa os parâmetros globais do sistema com validação."""
         self.simulador.inicializar_sistema_customizado(
             algoritmo=algoritmo,
             quantum=quantum,
@@ -53,15 +59,16 @@ class ControladorApp:
         )
 
     def adicionar_tarefa(self, dados: DadosEdicaoTarefaDTO) -> None:
-        """Adiciona uma nova tarefa antes ou durante a simulação."""
         self.simulador.adicionar_tarefa_em_execucao(self._converter_para_parametros(dados))
 
     def modificar_tarefa(self, dados: DadosEdicaoTarefaDTO) -> None:
-        """Modifica manualmente uma tarefa existente em qualquer estágio da simulação."""
         self.simulador.modificar_tarefa_em_execucao(self._converter_para_parametros(dados))
 
-    def _converter_para_parametros(self, dados: DadosEdicaoTarefaDTO) -> ParametrosTarefa:
-        """Converte o DTO de edição da GUI no Value Object de parâmetros do domínio."""
+    def remover_tarefa(self, id_tarefa: str) -> None:
+        self.simulador.remover_tarefa_em_execucao(id_tarefa)
+
+    @staticmethod
+    def _converter_para_parametros(dados: DadosEdicaoTarefaDTO) -> ParametrosTarefa:
         return ParametrosTarefa(
             id_tarefa=dados.id_tarefa,
             cor_hex=dados.cor_hex,
@@ -69,35 +76,33 @@ class ControladorApp:
             duracao=dados.duracao,
             periodo=dados.periodo,
             prazo_relativo=dados.prazo_relativo,
+            lista_eventos=dados.lista_eventos,
             novo_estado=dados.novo_estado,
             tempo_ja_executado=dados.tempo_ja_executado,
         )
 
-    def avancar_tick(self) -> None:
-        """Avança 1 tick na simulação."""
-        self.simulador.avancar_tick()
+    def avancar_tick(self) -> bool:
+        return self.simulador.avancar_tick()
 
     def retroceder_tick(self) -> bool:
-        """Retrocede 1 passo no histórico da simulação."""
         return self.simulador.retroceder_tick()
 
     def executar_completo(self) -> bool:
-        """Executa a simulação completa até a finalização de todas as tarefas."""
         return self.simulador.executar_completo()
 
     def tem_simulacao_ativa(self) -> bool:
-        """Indica se há um Sistema Operacional carregado/ativo."""
         return self.simulador.so_atual is not None
 
     def obter_dados_cabecalho(self) -> DadosCabecalhoDTO:
-        """Gera o DTO tipado com as configurações atuais de forma assertiva, padronizada e sem parênteses."""
         so = self.simulador.so_atual
         if not so:
             return self._obter_cabecalho_padrao()
 
         finalizou = so.finalizado()
+        bloqueado_avanco = finalizou or self.simulador.atingiu_limite_ticks()
         pode_retroceder = self.simulador.historico.pode_retroceder()
-        maior_id = max((t.id_tarefa for t in so.tarefas), default=0)
+        ids_num = [int(t.id_tarefa) for t in so.tarefas if t.id_tarefa.isdigit()]
+        proximo_id = str(max(ids_num, default=len(so.tarefas)) + 1)
 
         nome_extenso = self.NOMES_ALGORITMOS.get(so.nome_algoritmo.lower(), so.nome_algoritmo.upper())
         linha_1 = f"Tick Atual: {so.tick_atual}   |   Escalonador: {nome_extenso}"
@@ -107,18 +112,17 @@ class ControladorApp:
             texto_info=f"{linha_1} | {linha_2}",
             texto_linha_1=linha_1,
             texto_linha_2=linha_2,
-            pode_avancar=not finalizou,
+            pode_avancar=not bloqueado_avanco,
             pode_retroceder=pode_retroceder,
-            pode_executar_completo=not finalizou,
+            pode_executar_completo=not bloqueado_avanco,
             simulacao_finalizada=finalizou,
             algoritmo_atual=so.nome_algoritmo.upper(),
             quantum_atual=so.quantum_global,
             qtde_cpus_atual=so.qtde_cpus,
-            proximo_id_sugerido=maior_id + 1,
+            proximo_id_sugerido=proximo_id,
         )
 
     def _obter_cabecalho_padrao(self) -> DadosCabecalhoDTO:
-        """Retorna os valores padrão do cabeçalho quando nenhuma simulação foi iniciada."""
         nome_extenso = self.NOMES_ALGORITMOS.get(self.simulador.ALGORITMO_PADRAO.lower(), "Rate Monotonic")
         l1 = f"Tick Atual: 0   |   Escalonador: {nome_extenso}"
         l2 = f"Processadores: {self.simulador.QTDE_CPUS_PADRAO}   |   Quantum: {self.simulador.QUANTUM_PADRAO}"
@@ -133,18 +137,17 @@ class ControladorApp:
             algoritmo_atual=self.simulador.ALGORITMO_PADRAO.upper(),
             quantum_atual=self.simulador.QUANTUM_PADRAO,
             qtde_cpus_atual=self.simulador.QTDE_CPUS_PADRAO,
-            proximo_id_sugerido=1,
+            proximo_id_sugerido="1",
         )
 
     def obter_dados_cards_tcb(self) -> List[CardTCBDTO]:
-        """Gera a lista de DTOs tipados para os cards de TCB de forma sintética, padronizada e sem parênteses."""
         so = self.simulador.so_atual
         if not so:
             return []
-        return [self._criar_card_tcb_dto(tcb) for tcb in sorted(so.tarefas, key=lambda t: t.id_tarefa)]
+        ordenadas = sorted(so.tarefas, key=lambda t: chave_ordenacao_id(t.id_tarefa))
+        return [self._criar_card_tcb_dto(tcb) for tcb in ordenadas]
 
     def _criar_card_tcb_dto(self, tcb: TCB) -> CardTCBDTO:
-        """Constrói o DTO de um card individual de TCB a partir do estado atual da tarefa."""
         is_executando = tcb.estado.name == "EXECUTANDO"
         if is_executando:
             cor_indicador = f"#{tcb.cor_hex}"
@@ -153,37 +156,29 @@ class ControladorApp:
         else:
             cor_indicador = "white"
 
+        prefixo = f"Serv. {tcb.id_tarefa}" if tcb.eh_servidor else f"Tarefa {tcb.id_tarefa}"
         titulo = (
-            f"Tarefa {tcb.id_tarefa} · C{tcb.id_cpu_alocada}"
+            f"{prefixo} · C{tcb.id_cpu_alocada}"
             if is_executando and tcb.id_cpu_alocada is not None
-            else f"Tarefa {tcb.id_tarefa}"
+            else prefixo
         )
 
         if tcb.estado.name == "AGUARDANDO":
-            proximo_tick = tcb.obter_proximo_inicio()
-            nome_estado_exibicao = f"AGUARDANDO T{proximo_tick}"
+            nome_estado_exibicao = f"AGUARDANDO T{tcb.obter_proximo_inicio()}"
         else:
             nome_estado_exibicao = tcb.estado.value
 
-        linhas_info = [
-            f"Estado: {nome_estado_exibicao}",
-            f"Execução: {tcb.tempo_ja_executado}/{tcb.duracao}",
-            f"Ciclos: {tcb.execucoes_completadas}/10",
-            f"Ingresso: {tcb.instante_ingresso}",
-            f"Período: {tcb.periodo}",
-            f"DeadLine Rel.: {tcb.prazo_relativo}",
-            f"DeadLine Abs.: {tcb.prazo_absoluto_atual}",
-        ]
+        linhas_info, txt_prog, txt_ciclos = self._montar_linhas_card(tcb, nome_estado_exibicao)
 
         return CardTCBDTO(
             id_tarefa=tcb.id_tarefa,
             titulo=titulo,
             cor_indicador=cor_indicador,
             nome_estado=nome_estado_exibicao,
-            texto_progresso=f"Execução: {tcb.tempo_ja_executado}/{tcb.duracao}",
+            texto_progresso=txt_prog,
             texto_periodo_prazo=f"Período: {tcb.periodo}",
             texto_prazo_absoluto=f"DeadLine Abs.: {tcb.prazo_absoluto_atual}",
-            texto_execucoes=f"Ciclos: {tcb.execucoes_completadas}/10",
+            texto_execucoes=txt_ciclos,
             esta_atrasada=tcb.sofreu_atraso,
             cor_hex=tcb.cor_hex,
             instante_ingresso=tcb.instante_ingresso,
@@ -191,27 +186,78 @@ class ControladorApp:
             periodo=tcb.periodo,
             prazo_relativo=tcb.prazo_relativo,
             tempo_ja_executado=tcb.tempo_ja_executado,
+            lista_eventos=tcb.lista_eventos,
             linhas_informacao=linhas_info,
         )
 
+    @staticmethod
+    def _montar_linhas_card(tcb: TCB, estado_str: str) -> Tuple[List[str], str, str]:
+        if tcb.eh_servidor:
+            cap_str = "Livre" if tcb.tipo_servidor == "BS" else f"{tcb.capacidade_restante}/{tcb.duracao}"
+            txt_prog = f"Capacidade: {cap_str}"
+            txt_ciclos = f"Tipo: Servidor {tcb.tipo_servidor}"
+            linhas = [
+                f"Estado: {estado_str}",
+                txt_ciclos,
+                txt_prog,
+                f"Ingresso: {tcb.instante_ingresso}",
+                f"Período: {tcb.periodo}",
+                f"DeadLine Rel.: {tcb.prazo_relativo}",
+                f"DeadLine Abs.: {tcb.prazo_absoluto_atual}",
+            ]
+            return linhas, txt_prog, txt_ciclos
+
+        txt_prog = f"Execução: {tcb.tempo_ja_executado}/{tcb.duracao}"
+        if tcb.eh_aperiodica:
+            txt_ciclos = f"Ciclos: {tcb.execucoes_completadas}/1"
+            linhas = [
+                f"Estado: {estado_str}",
+                "Tipo: Aperiódica",
+                txt_prog,
+                txt_ciclos,
+                f"Ingresso: {tcb.instante_ingresso}",
+                f"DeadLine Rel.: {tcb.prazo_relativo}",
+                f"DeadLine Abs.: {tcb.prazo_absoluto_atual}",
+            ]
+            return linhas, txt_prog, txt_ciclos
+
+        if tcb.eh_esporadica:
+            txt_ciclos = f"Eventos: {tcb.execucoes_completadas}/{len(tcb.eventos_esporadicos)}"
+            linhas = [
+                f"Estado: {estado_str}",
+                "Tipo: Esporádica",
+                txt_prog,
+                txt_ciclos,
+                f"Ingresso: {tcb.instante_ingresso}",
+                f"Período Mín.: {abs(tcb.periodo)}",
+                f"DeadLine Abs.: {tcb.prazo_absoluto_atual}",
+            ]
+            return linhas, txt_prog, txt_ciclos
+
+        txt_ciclos = f"Ciclos: {tcb.execucoes_completadas}/10"
+        linhas = [
+            f"Estado: {estado_str}",
+            txt_prog,
+            txt_ciclos,
+            f"Ingresso: {tcb.instante_ingresso}",
+            f"Período: {tcb.periodo}",
+            f"DeadLine Rel.: {tcb.prazo_relativo}",
+            f"DeadLine Abs.: {tcb.prazo_absoluto_atual}",
+        ]
+        return linhas, txt_prog, txt_ciclos
+
     def obter_dados_gantt(self, para_exportacao: bool = False) -> DadosGanttDTO:
-        """
-        Compila todo o histórico de snapshots em um DadosGanttDTO pronto para o DesenhistaGantt.
-        - Ordena o eixo Y em ordem decrescente de ID (menor ID na base, próximo ao eixo X — Req. 2.5).
-        - Mapeia cada intervalo concluído [t, t+1) para seu estado real executado.
-        - Constrói a faixa compacta de ociosidade (CPU OFF) das CPUs desligadas em cada ciclo.
-        """
         estados = self.simulador.obter_todos_estados()
         if not estados:
             return DadosGanttDTO(max_tick=0, tarefas_eixo_y=[], cpus_ids=[])
 
         so_atual = estados[-1]
         max_tick = so_atual.tick_atual
-        mapa_por_tick, tarefas_eixo_y, cpus_ids, eventos_vistos = self._coletar_historico_gantt(
+        mapa_por_tick, tarefas_eixo_y, tick_criacao, cpus_ids, eventos_vistos = self._coletar_historico_gantt(
             estados, max_tick
         )
         segmentos = self._compilar_segmentos_tarefas(
-            tarefas_eixo_y, mapa_por_tick, max_tick, para_exportacao
+            tarefas_eixo_y, tick_criacao, mapa_por_tick, max_tick, para_exportacao
         )
         segmentos_off = self._compilar_segmentos_cpus_off(mapa_por_tick, max_tick)
         resumo_off = "   |   ".join(f"C{c.id_cpu}: {c.tempo_desligado} ticks" for c in so_atual.cpus)
@@ -230,32 +276,54 @@ class ControladorApp:
         self,
         estados: List[SistemaOperacional],
         max_tick: int,
-    ) -> Tuple[Dict[int, SistemaOperacional], List[int], List[int], List[MarcadorEventoGanttDTO]]:
-        """Extrai o mapa temporal de estados, IDs ordenados de tarefas/CPUs e marcadores de eventos."""
+    ) -> Tuple[Dict[int, SistemaOperacional], List[str], Dict[str, int], List[int], List[MarcadorEventoGanttDTO]]:
+        so_atual = estados[-1]
+        tarefas_eixo_y = sorted(
+            (t.id_tarefa for t in so_atual.tarefas),
+            key=chave_ordenacao_id,
+            reverse=True,
+        )
+        idx_criacao = self._mapear_indice_criacao_tarefas(estados, tarefas_eixo_y)
+        tick_criacao = {tid: estados[idx].tick_atual for tid, idx in idx_criacao.items()}
+
         mapa_por_tick: Dict[int, SistemaOperacional] = {}
-        todas_tarefas_ids: set[int] = set()
         todas_cpus_ids: set[int] = set()
         eventos_vistos: List[MarcadorEventoGanttDTO] = []
 
-        for est in estados:
+        for idx, est in enumerate(estados):
             if est.tick_atual not in mapa_por_tick:
                 mapa_por_tick[est.tick_atual] = est
-            todas_tarefas_ids.update(t.id_tarefa for t in est.tarefas)
             todas_cpus_ids.update(c.id_cpu for c in est.cpus)
-            self._acumular_eventos_estado(est, max_tick, eventos_vistos)
+            self._acumular_eventos_estado(est, idx, idx_criacao, max_tick, eventos_vistos)
 
-        tarefas_eixo_y = sorted(list(todas_tarefas_ids), reverse=True)
         cpus_ids = sorted(list(todas_cpus_ids))
-        return mapa_por_tick, tarefas_eixo_y, cpus_ids, eventos_vistos
+        return mapa_por_tick, tarefas_eixo_y, tick_criacao, cpus_ids, eventos_vistos
 
+    @staticmethod
+    def _mapear_indice_criacao_tarefas(
+        estados: List[SistemaOperacional],
+        tarefas_ativas: List[str],
+    ) -> Dict[str, int]:
+        idx_criacao: Dict[str, int] = {}
+        ultimo_idx = len(estados) - 1
+        for tid in tarefas_ativas:
+            idx = ultimo_idx
+            while idx > 0 and any(t.id_tarefa == tid for t in estados[idx - 1].tarefas):
+                idx -= 1
+            idx_criacao[tid] = idx
+        return idx_criacao
+
+    @staticmethod
     def _acumular_eventos_estado(
-        self,
         est: SistemaOperacional,
+        idx_estado: int,
+        idx_criacao: Dict[str, int],
         max_tick: int,
         eventos_vistos: List[MarcadorEventoGanttDTO],
     ) -> None:
-        """Adiciona eventos únicos de um snapshot à lista global de marcadores do Gantt."""
         for ev in est.eventos_tick_atual:
+            if ev.id_tarefa not in idx_criacao or idx_estado < idx_criacao[ev.id_tarefa]:
+                continue
             if ev.tipo == "SORTEIO" and ev.tick >= max_tick:
                 continue
             dto_ev = MarcadorEventoGanttDTO(id_tarefa=ev.id_tarefa, tick=ev.tick, tipo=ev.tipo)
@@ -264,26 +332,26 @@ class ControladorApp:
 
     def _compilar_segmentos_tarefas(
         self,
-        tarefas_eixo_y: List[int],
+        tarefas_eixo_y: List[str],
+        tick_criacao: Dict[str, int],
         mapa_por_tick: Dict[int, SistemaOperacional],
         max_tick: int,
         para_exportacao: bool,
     ) -> List[SegmentoGanttDTO]:
-        """Compila os blocos retangulares contínuos de todas as tarefas no intervalo [0, max_tick)."""
         segmentos: List[SegmentoGanttDTO] = []
         for id_tarefa in tarefas_eixo_y:
+            tick_ini = tick_criacao.get(id_tarefa, 0)
             segmentos.extend(
                 self._compilar_segmentos_tarefa_individual(
-                    id_tarefa, mapa_por_tick, max_tick, para_exportacao
+                    id_tarefa, tick_ini, mapa_por_tick, max_tick, para_exportacao
                 )
             )
         return segmentos
 
+    @staticmethod
     def _agrupar_intervalos_contiguos(
-        self,
         amostras: List[Tuple[int, object]],
     ) -> List[Tuple[int, int, Any]]:
-        """Agrupa ticks consecutivos [t, t+1) que compartilham o mesmo valor em intervalos [inicio, fim)."""
         grupos: List[Tuple[int, int, Any]] = []
         for tick, valor in amostras:
             if grupos and grupos[-1][2] == valor and grupos[-1][1] == tick:
@@ -295,14 +363,14 @@ class ControladorApp:
 
     def _compilar_segmentos_tarefa_individual(
         self,
-        id_tarefa: int,
+        id_tarefa: str,
+        tick_inicial: int,
         mapa_por_tick: Dict[int, SistemaOperacional],
         max_tick: int,
         para_exportacao: bool,
     ) -> List[SegmentoGanttDTO]:
-        """Agrupa ticks adjacentes de mesmo estado/CPU/atraso de uma tarefa em segmentos contínuos."""
         amostras: List[Tuple[int, object]] = []
-        for tck in range(0, max_tick):
+        for tck in range(max(0, tick_inicial), max_tick):
             info = self._extrair_estado_intervalo_tarefa(id_tarefa, mapa_por_tick.get(tck + 1))
             if info is not None:
                 amostras.append((tck, info))
@@ -314,12 +382,11 @@ class ControladorApp:
                 segmentos.append(seg)
         return segmentos
 
+    @staticmethod
     def _extrair_estado_intervalo_tarefa(
-        self,
-        id_tarefa: int,
+        id_tarefa: str,
         est_intervalo: Optional[SistemaOperacional],
     ) -> Optional[_EstadoIntervaloTarefa]:
-        """Obtém o estado executado por uma tarefa em um snapshot específico do histórico."""
         if est_intervalo is None:
             return None
         tcb = next((t for t in est_intervalo.tarefas if t.id_tarefa == id_tarefa), None)
@@ -328,22 +395,29 @@ class ControladorApp:
 
         est_nome = tcb.estado_ultimo_intervalo.name
         cpu_aloc = tcb.cpu_ultimo_intervalo if est_nome == "EXECUTANDO" else None
+        if tcb.eh_servidor:
+            estilo = "SERVIDOR"
+        elif tcb.eh_aperiodica or tcb.eh_esporadica:
+            estilo = "APERIODICA"
+        else:
+            estilo = "PADRAO"
+
         return _EstadoIntervaloTarefa(
             id_tarefa=id_tarefa,
             estado_nome=est_nome,
             cor_hex=tcb.cor_hex,
             id_cpu=cpu_aloc,
             atraso=tcb.atraso_ultimo_intervalo,
+            estilo_execucao=estilo,
         )
 
+    @staticmethod
     def _criar_segmento_tarefa_dto(
-        self,
         info: _EstadoIntervaloTarefa,
         tick_inicio: int,
         tick_fim: int,
         para_exportacao: bool,
     ) -> Optional[SegmentoGanttDTO]:
-        """Cria um SegmentoGanttDTO para estados visíveis (EXECUTANDO, PRONTA, SUSPENSA)."""
         if info.estado_nome in ("NOVA", "AGUARDANDO", "FINALIZADA") or tick_fim <= tick_inicio:
             return None
 
@@ -352,10 +426,16 @@ class ControladorApp:
         cor_preenchimento: Optional[str] = None
         pontilhado = False
         texto_interno = ""
+        cor_texto = "black"
+        estilo_exec = "PADRAO"
 
         if info.estado_nome == "EXECUTANDO":
             cor_preenchimento = f"#{info.cor_hex}"
             texto_interno = f"C{info.id_cpu}" if info.id_cpu is not None else ""
+            cor_texto = _cor_texto_contraste(info.cor_hex)
+            estilo_exec = info.estilo_execucao
+            if estilo_exec in ("SERVIDOR", "APERIODICA"):
+                largura_borda = 2
         elif info.estado_nome == "SUSPENSA":
             cor_preenchimento = "white"
             pontilhado = True
@@ -371,8 +451,9 @@ class ControladorApp:
             cor_borda=cor_borda,
             largura_borda=largura_borda,
             texto=texto_interno,
-            cor_texto="black",
+            cor_texto=cor_texto,
             pontilhado=pontilhado,
+            estilo_execucao=estilo_exec,
         )
 
     def _compilar_segmentos_cpus_off(
@@ -380,7 +461,6 @@ class ControladorApp:
         mapa_por_tick: Dict[int, SistemaOperacional],
         max_tick: int,
     ) -> List[SegmentoGanttDTO]:
-        """Agrupa os intervalos contínuos em que uma ou mais CPUs permaneceram ociosas (CPU OFF)."""
         amostras: List[Tuple[int, object]] = []
         for tck in range(0, max_tick):
             rotulo = self._obter_rotulo_off_no_tick(mapa_por_tick.get(tck + 1))
@@ -393,16 +473,15 @@ class ControladorApp:
         ]
 
     def _obter_rotulo_off_no_tick(self, est_intervalo: Optional[SistemaOperacional]) -> str:
-        """Retorna o rótulo compacto das CPUs desligadas em um snapshot ou string vazia."""
         if est_intervalo is None:
             return ""
         ids_desligadas = sorted(c.id_cpu for c in est_intervalo.cpus if c.desligada_no_tick)
         return self._formatar_rotulo_cpus_off(ids_desligadas)
 
-    def _criar_segmento_cpu_off_dto(self, tick_inicio: int, tick_fim: int, rotulo: str) -> SegmentoGanttDTO:
-        """Instancia um SegmentoGanttDTO padronizado para a faixa de CPUs desligadas."""
+    @staticmethod
+    def _criar_segmento_cpu_off_dto(tick_inicio: int, tick_fim: int, rotulo: str) -> SegmentoGanttDTO:
         return SegmentoGanttDTO(
-            id_tarefa=0,
+            id_tarefa="0",
             tick_inicio=tick_inicio,
             tick_fim=tick_fim,
             estado="CPU_DESLIGADA",
@@ -414,8 +493,8 @@ class ControladorApp:
             pontilhado=False,
         )
 
-    def _formatar_rotulo_cpus_off(self, ids_off: List[int]) -> str:
-        """Formata de modo enxuto a lista de CPUs ociosas em um tick (ex: 'C1', 'C1,C2', 'C1-C4')."""
+    @staticmethod
+    def _formatar_rotulo_cpus_off(ids_off: List[int]) -> str:
         if not ids_off:
             return ""
         if len(ids_off) == 1:
@@ -427,5 +506,4 @@ class ControladorApp:
         return f"{len(ids_off)}C"
 
     def obter_caminho_arquivo_log(self) -> str:
-        """Retorna o caminho absoluto do arquivo .txt de log do Sistema Operacional."""
         return obter_caminho_log()

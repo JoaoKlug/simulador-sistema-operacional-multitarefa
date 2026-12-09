@@ -54,31 +54,33 @@ class ModaisConfiguracao:
         controlador: ControladorApp,
         ao_atualizar: Callable[[], None],
     ) -> None:
-        """Abre modal para adicionar uma nova tarefa periódica."""
+        """Abre modal para adicionar tarefa periódica, aperiódica, esporádica ou servidor (BS/PS/DS/SS)."""
         cabecalho = controlador.obter_dados_cabecalho()
         modal, frame = cls._criar_janela_modal(
-            janela_pai, "Adicionar Tarefa", "500x450", "Nova Tarefa Periódica"
+            janela_pai, "Adicionar Tarefa ou Servidor", "500x500", "Nova Tarefa / Servidor"
         )
 
         especificacoes = [
-            ("ID da Tarefa:", str(cabecalho.proximo_id_sugerido)),
+            ("ID da Tarefa:", cabecalho.proximo_id_sugerido),
             ("Cor Hexadecimal:", "2ECC71"),
             ("Ingresso:", "0"),
             ("Duração:", "2"),
-            ("Período:", "8"),
+            ("Período (0=Aper, <0=Esp):", "8"),
             ("DeadLine Relativo:", "8"),
+            ("Lista de Eventos (Esp.):", ""),
         ]
         entradas = cls._criar_multiplas_entradas(frame, especificacoes)
 
         def confirmar_nova_tarefa() -> None:
             try:
                 dados = DadosEdicaoTarefaDTO(
-                    id_tarefa=int(entradas["ID da Tarefa:"].get().strip()),
+                    id_tarefa=entradas["ID da Tarefa:"].get().strip(),
                     cor_hex=entradas["Cor Hexadecimal:"].get().strip(),
                     instante_ingresso=int(entradas["Ingresso:"].get().strip()),
                     duracao=int(entradas["Duração:"].get().strip()),
-                    periodo=int(entradas["Período:"].get().strip()),
+                    periodo=int(entradas["Período (0=Aper, <0=Esp):"].get().strip()),
                     prazo_relativo=int(entradas["DeadLine Relativo:"].get().strip()),
+                    lista_eventos=entradas["Lista de Eventos (Esp.):"].get().strip(),
                 )
                 controlador.adicionar_tarefa(dados)
                 ao_atualizar()
@@ -93,7 +95,7 @@ class ModaisConfiguracao:
             fg_color="#27AE60",
             font=("Arial", 13, "bold"),
             command=confirmar_nova_tarefa,
-        ).pack(fill="x", padx=14, pady=(20, 12))
+        ).pack(fill="x", padx=14, pady=(18, 12))
 
     @classmethod
     def abrir_modal_editar_tarefa(
@@ -105,7 +107,7 @@ class ModaisConfiguracao:
     ) -> None:
         """Abre modal para editar estado ou parâmetros temporais de uma tarefa existente."""
         modal, frame = cls._criar_janela_modal(
-            janela_pai, f"Editar Tarefa {card.id_tarefa}", "500x500", f"Editar Tarefa {card.id_tarefa}"
+            janela_pai, f"Editar {card.id_tarefa}", "500x550", f"Editar {card.id_tarefa}"
         )
 
         estado_inicial = (
@@ -118,9 +120,10 @@ class ModaisConfiguracao:
             ("Cor Hexadecimal:", card.cor_hex),
             ("Ingresso:", str(card.instante_ingresso)),
             ("Duração:", str(card.duracao)),
-            ("Período:", str(card.periodo)),
+            ("Período (0=Aper, <0=Esp):", str(card.periodo)),
             ("DeadLine Relativo:", str(card.prazo_relativo)),
             ("Execução Atual:", str(card.tempo_ja_executado)),
+            ("Lista de Eventos (Esp.):", card.lista_eventos),
         ]
         entradas = cls._criar_multiplas_entradas(frame, especificacoes)
 
@@ -132,9 +135,10 @@ class ModaisConfiguracao:
                     cor_hex=entradas["Cor Hexadecimal:"].get().strip(),
                     instante_ingresso=int(entradas["Ingresso:"].get().strip()),
                     duracao=int(entradas["Duração:"].get().strip()),
-                    periodo=int(entradas["Período:"].get().strip()),
+                    periodo=int(entradas["Período (0=Aper, <0=Esp):"].get().strip()),
                     prazo_relativo=int(entradas["DeadLine Relativo:"].get().strip()),
                     tempo_ja_executado=int(entradas["Execução Atual:"].get().strip()),
+                    lista_eventos=entradas["Lista de Eventos (Esp.):"].get().strip(),
                 )
                 controlador.modificar_tarefa(dados)
                 ao_atualizar()
@@ -142,14 +146,44 @@ class ModaisConfiguracao:
             except Exception as e:
                 messagebox.showerror("Modificação Semanticamente Inválida", str(e), parent=modal)
 
+        def remover_atual() -> None:
+            confirmar = messagebox.askyesno(
+                "Remover Tarefa",
+                f"Deseja realmente remover '{card.id_tarefa}' da simulação?",
+                parent=modal,
+            )
+            if not confirmar:
+                return
+            try:
+                controlador.remover_tarefa(card.id_tarefa)
+                ao_atualizar()
+                modal.destroy()
+            except Exception as e:
+                messagebox.showerror("Erro ao Remover Tarefa", str(e), parent=modal)
+
+        frame_acoes = ctk.CTkFrame(frame, fg_color="transparent")
+        frame_acoes.pack(fill="x", padx=14, pady=(18, 12))
+
         ctk.CTkButton(
-            frame,
+            frame_acoes,
+            text="Remover Tarefa",
+            width=150,
+            height=40,
+            fg_color="#C0392B",
+            hover_color="#922B21",
+            font=("Arial", 13, "bold"),
+            command=remover_atual,
+        ).pack(side="left", padx=(0, 8))
+
+        ctk.CTkButton(
+            frame_acoes,
             text="Salvar Alterações",
             height=40,
             fg_color="#E67E22",
+            hover_color="#CA6F1E",
             font=("Arial", 13, "bold"),
             command=aplicar_edicao,
-        ).pack(fill="x", padx=14, pady=(20, 12))
+        ).pack(side="left", fill="x", expand=True)
 
     @staticmethod
     def _criar_janela_modal(
@@ -158,7 +192,6 @@ class ModaisConfiguracao:
         geometria: str,
         titulo_interno: str,
     ) -> Tuple[ctk.CTkToplevel, ctk.CTkFrame]:
-        """Cria a estrutura base padronizada e não redimensionável de um diálogo modal."""
         modal = ctk.CTkToplevel(janela_pai)
         modal.title(titulo_janela)
         modal.geometry(geometria)
@@ -172,14 +205,13 @@ class ModaisConfiguracao:
             frame,
             text=titulo_interno,
             font=("Arial", 15, "bold"),
-        ).pack(anchor="w", padx=14, pady=(12, 12))
+        ).pack(anchor="w", padx=14, pady=(10, 10))
         return modal, frame
 
     @staticmethod
     def _criar_linha_entrada(container: ctk.CTkFrame, rotulo: str, valor_inicial: str) -> ctk.CTkEntry:
-        """Adiciona uma linha horizontal com rótulo à esquerda e campo de texto à direita."""
         linha = ctk.CTkFrame(container, fg_color="transparent")
-        linha.pack(fill="x", padx=14, pady=6)
+        linha.pack(fill="x", padx=14, pady=5)
         ctk.CTkLabel(linha, text=rotulo, width=210, anchor="w", font=("Arial", 12, "bold")).pack(side="left")
         entrada = ctk.CTkEntry(linha, height=32)
         entrada.insert(0, valor_inicial)
@@ -193,9 +225,8 @@ class ModaisConfiguracao:
         opcoes: List[str],
         valor_inicial: str,
     ) -> ctk.CTkOptionMenu:
-        """Adiciona uma linha horizontal com rótulo à esquerda e menu seletor à direita."""
         linha = ctk.CTkFrame(container, fg_color="transparent")
-        linha.pack(fill="x", padx=14, pady=6)
+        linha.pack(fill="x", padx=14, pady=5)
         ctk.CTkLabel(linha, text=rotulo, width=210, anchor="w", font=("Arial", 12, "bold")).pack(side="left")
         combo = ctk.CTkOptionMenu(linha, values=opcoes, height=32)
         combo.set(valor_inicial)
@@ -208,9 +239,7 @@ class ModaisConfiguracao:
         container: ctk.CTkFrame,
         especificacoes: List[Tuple[str, str]],
     ) -> Dict[str, ctk.CTkEntry]:
-        """Cria múltiplos campos rotulados em sequência e retorna o dicionário de entradas."""
         return {
             rotulo: cls._criar_linha_entrada(container, rotulo, valor_padrao)
             for rotulo, valor_padrao in especificacoes
         }
-

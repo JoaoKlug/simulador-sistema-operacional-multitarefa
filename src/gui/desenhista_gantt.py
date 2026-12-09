@@ -1,7 +1,7 @@
 from dataclasses import dataclass
-from typing import Any, List
+from typing import Any, List, Tuple
 from PIL import Image, ImageDraw, ImageFont
-from controlador.dtos import DadosGanttDTO, SegmentoGanttDTO, MarcadorEventoGanttDTO
+from controlador.dtos import DadosGanttDTO, MarcadorEventoGanttDTO, SegmentoGanttDTO
 
 
 @dataclass(frozen=True)
@@ -22,14 +22,33 @@ class ContextoPillowGantt:
     fonte_tick: Any
 
 
+def _rotulo_eixo_y(id_tarefa: str) -> str:
+    """Exibe prefixo 'T' apenas para IDs puramente numéricos, preservando IDs alfanuméricos."""
+    texto = str(id_tarefa).strip()
+    return f"T{texto}" if texto.isdigit() else texto
+
+
+def _calcular_linhas_hachura(
+    x0: int, y0: int, x1: int, y1: int, passo: int
+) -> List[Tuple[int, int, int, int]]:
+    """Calcula segmentos diagonais (///) perfeitamente recortados dentro do retângulo [x0, y0, x1, y1]."""
+    largura = x1 - x0
+    altura = y1 - y0
+    if largura <= 2 or altura <= 2:
+        return []
+    linhas: List[Tuple[int, int, int, int]] = []
+    for d in range(passo // 2, largura + altura, passo):
+        ax, ay = (x0, y0 + d) if d <= altura else (x0 + d - altura, y1)
+        bx, by = (x0 + d, y0) if d <= largura else (x1, y0 + d - largura)
+        linhas.append((ax, ay, bx, by))
+    return linhas
+
+
 class DesenhistaGantt:
     """
     Renderizador do Gráfico de Gantt (100% Dummy / Passive View).
-    Opera exclusivamente sobre o contrato tipado DadosGanttDTO para desenhar no Tkinter Canvas
-    ou exportar em alta resolução via Pillow, sem nenhum acoplamento com o domínio do S.O.
-    - Mantém o foco visual nas tarefas (T1 diretamente junto ao eixo X conforme Requisito 2.5).
-    - Representa a ociosidade das CPUs sem retângulos preenchidos e sem criar N linhas no eixo Y,
-      usando uma única faixa discreta de colchetes horizontais (├── C1 ──┤) + resumo acumulado.
+    Diferencia visualmente tarefas periódicas (sólido), servidores (hachura diagonal ///)
+    e tarefas aperiódicas/esporádicas (borda tracejada espessa) conforme Requisito 4 da Etapa B.
     """
     MARGEM_ESQ: int = 85
     MARGEM_SUP: int = 30
@@ -38,13 +57,18 @@ class DesenhistaGantt:
     ESPACO_TAREFA: int = 16
     ALTURA_EIXO_X: int = 26
     ALTURA_FAIXA_OFF: int = 22
-    ALTURA_LEGENDA: int = 85
+    ALTURA_LEGENDA: int = 108
 
-    ITENS_LEGENDA_ESTADOS = [
-        ("Cor Sólida: Executando", "#5DADE2", False, False),
-        ("Branco: Pronta", "white", False, False),
-        ("Pontilhado: Suspensa", "white", True, False),
-        ("Colchete Tracejado: CPU OFF", "white", False, True),
+    # (texto, cor_fundo, tipo_amostra)
+    ITENS_LEGENDA_LINHA_1 = [
+        ("Sólido: Periódica Exec.", "#5DADE2", "SOLIDO"),
+        ("Hachurado: Servidor Exec.", "#2E86C1", "SERVIDOR"),
+        ("Tracejado: Aper./Esp. Exec.", "#48C9B0", "APERIODICA"),
+    ]
+    ITENS_LEGENDA_LINHA_2 = [
+        ("Branco: Pronta", "white", "SOLIDO"),
+        ("Pontilhado: Suspensa", "white", "PONTILHADO"),
+        ("Colchete: CPU OFF", "white", "COLCHETE"),
     ]
 
     ITENS_LEGENDA_EVENTOS = [
@@ -58,7 +82,6 @@ class DesenhistaGantt:
     # Renderização em Tkinter Canvas
     # ------------------------------------------------------------------
     def desenhar_no_canvas(self, canvas, dados_gantt: DadosGanttDTO) -> None:
-        """Desenha o Gráfico de Gantt mantendo as tarefas em destaque e a trilha discreta de CPU OFF."""
         canvas.delete("all")
         tarefas_eixo_y = dados_gantt.tarefas_eixo_y
         if not tarefas_eixo_y:
@@ -94,19 +117,18 @@ class DesenhistaGantt:
     def _desenhar_eixos_canvas(
         self,
         canvas,
-        tarefas_eixo_y: List[int],
+        tarefas_eixo_y: List[str],
         max_tick: int,
         y_eixo_x: int,
         x_final_eixo: int,
     ) -> None:
-        """Desenha os rótulos das tarefas no eixo Y e a grade temporal no eixo X."""
         passo_y = self.ALTURA_TAREFA + self.ESPACO_TAREFA
         for i, id_t in enumerate(tarefas_eixo_y):
             y = self.MARGEM_SUP + i * passo_y
             canvas.create_text(
                 self.MARGEM_ESQ - 12,
                 y + self.ALTURA_TAREFA / 2,
-                text=f"T{id_t}",
+                text=_rotulo_eixo_y(id_t),
                 anchor="e",
                 font=("Arial", 10, "bold"),
                 fill="#111111",
@@ -123,7 +145,6 @@ class DesenhistaGantt:
             canvas.create_text(x, y_eixo_x + 14, text=str(tck), font=("Arial", 9, "bold"), fill="#222222")
 
     def _desenhar_colchete_off_canvas(self, canvas, seg: SegmentoGanttDTO, y_centro: int) -> None:
-        """Desenha um colchete horizontal discreto ├── C1 ──┤ sem retângulo preenchido."""
         x_ini = self.MARGEM_ESQ + seg.tick_inicio * self.LARGURA_TICK + 1
         x_fim = self.MARGEM_ESQ + seg.tick_fim * self.LARGURA_TICK - 1
         if x_fim <= x_ini:
@@ -140,15 +161,28 @@ class DesenhistaGantt:
             )
 
     def _desenhar_segmento_canvas(self, canvas, seg: SegmentoGanttDTO, y_inicio: int) -> None:
-        """Desenha o bloco retangular de uma tarefa em um intervalo contínuo no Canvas."""
         y_fim = y_inicio + self.ALTURA_TAREFA
         x_inicio = self.MARGEM_ESQ + seg.tick_inicio * self.LARGURA_TICK
         x_fim = self.MARGEM_ESQ + seg.tick_fim * self.LARGURA_TICK
 
-        kwargs = {"outline": seg.cor_borda, "width": seg.largura_borda}
+        kwargs: dict[str, Any] = {"outline": seg.cor_borda, "width": seg.largura_borda}
         if seg.cor_preenchimento:
             kwargs["fill"] = seg.cor_preenchimento
+        if seg.estilo_execucao == "APERIODICA":
+            kwargs["dash"] = (5, 3)
+
         canvas.create_rectangle(x_inicio, y_inicio, x_fim, y_fim, **kwargs)
+
+        if seg.estilo_execucao == "SERVIDOR":
+            cor_hachura = "#EAECEE" if seg.cor_texto == "white" else "#1C2833"
+            for ax, ay, bx, by in _calcular_linhas_hachura(int(x_inicio), int(y_inicio), int(x_fim), int(y_fim), 8):
+                canvas.create_line(ax, ay, bx, by, fill=cor_hachura, width=1)
+            canvas.create_rectangle(x_inicio, y_inicio, x_fim, y_fim, outline=seg.cor_borda, width=seg.largura_borda)
+        elif seg.estilo_execucao == "APERIODICA" and (x_fim - x_inicio) > 6:
+            canvas.create_rectangle(
+                x_inicio + 2, y_inicio + 2, x_fim - 2, y_fim - 2,
+                outline=seg.cor_texto, dash=(3, 2), width=1,
+            )
 
         if seg.pontilhado:
             for px in range(int(x_inicio) + 3, int(x_fim) - 1, 6):
@@ -156,9 +190,14 @@ class DesenhistaGantt:
                     canvas.create_oval(px, py, px + 2, py + 2, fill="black", outline="black")
 
         if seg.texto:
+            cx, cy = (x_inicio + x_fim) / 2, (y_inicio + y_fim) / 2
+            if seg.estilo_execucao == "SERVIDOR" and seg.cor_preenchimento:
+                canvas.create_rectangle(
+                    cx - 10, cy - 6, cx + 10, cy + 6,
+                    fill=seg.cor_preenchimento, outline="",
+                )
             canvas.create_text(
-                (x_inicio + x_fim) / 2,
-                (y_inicio + y_fim) / 2,
+                cx, cy,
                 text=seg.texto,
                 font=("Arial", 8, "bold"),
                 fill=seg.cor_texto,
@@ -168,9 +207,8 @@ class DesenhistaGantt:
         self,
         canvas,
         eventos: List[MarcadorEventoGanttDTO],
-        tarefas_eixo_y: List[int],
+        tarefas_eixo_y: List[str],
     ) -> None:
-        """Itera pelos marcadores de eventos e desenha cada ícone no Canvas."""
         passo_y = self.ALTURA_TAREFA + self.ESPACO_TAREFA
         for ev in eventos:
             if ev.id_tarefa in tarefas_eixo_y:
@@ -179,7 +217,6 @@ class DesenhistaGantt:
                 self._desenhar_marcador_evento_canvas(canvas, ev.tipo, x, y_topo)
 
     def _desenhar_marcador_evento_canvas(self, canvas, tipo: str, x: int, y_topo: int) -> None:
-        """Desenha um marcador individual (INGRESSO, TERMINO, DEADLINE ou SORTEIO) no Canvas."""
         y_base = y_topo + self.ALTURA_TAREFA
         if tipo == "INGRESSO":
             canvas.create_line(x, y_topo - 11, x, y_topo, fill="#1E8449", width=2)
@@ -195,77 +232,81 @@ class DesenhistaGantt:
             canvas.create_polygon(cx, cy - 5, cx + 5, cy, cx, cy + 5, cx - 5, cy, fill="#F39C12", outline="black")
 
     def _desenhar_legenda_canvas(self, canvas, y_legenda: int, resumo_off: str) -> None:
-        """Desenha as duas linhas de legenda e o resumo de ociosidade no Canvas."""
-        self._desenhar_legenda_estados_canvas(canvas, y_legenda)
-        y_linha2 = y_legenda + 24
-        self._desenhar_legenda_eventos_canvas(canvas, y_linha2)
+        canvas.create_text(self.MARGEM_ESQ, y_legenda, text="LEGENDA:", anchor="w", font=("Arial", 9, "bold"), fill="#111111")
+        self._desenhar_linha_amostras_canvas(canvas, y_legenda, self.ITENS_LEGENDA_LINHA_1)
+        self._desenhar_linha_amostras_canvas(canvas, y_legenda + 22, self.ITENS_LEGENDA_LINHA_2)
+
+        y_ev = y_legenda + 44
+        self._desenhar_legenda_eventos_canvas(canvas, y_ev)
 
         if resumo_off:
             canvas.create_text(
                 self.MARGEM_ESQ,
-                y_linha2 + 22,
+                y_ev + 22,
                 text=f"TEMPO DE CPUS DESLIGADAS:   {resumo_off}",
                 anchor="w",
                 font=("Arial", 9, "bold"),
                 fill="#444444",
             )
 
-    def _desenhar_legenda_estados_canvas(self, canvas, y_legenda: int) -> None:
-        """Desenha a primeira linha da legenda (estados de execução e colchete CPU OFF) no Canvas."""
-        x_ini = self.MARGEM_ESQ
-        canvas.create_text(x_ini, y_legenda, text="LEGENDA:", anchor="w", font=("Arial", 9, "bold"), fill="#111111")
-
-        cursor_x = x_ini + 72
-        for texto, cor, pontilhado, eh_colchete in self.ITENS_LEGENDA_ESTADOS:
-            if eh_colchete:
-                canvas.create_line(cursor_x, y_legenda, cursor_x + 18, y_legenda, fill="#7F8C8D", width=2, dash=(3, 2))
-                canvas.create_line(cursor_x, y_legenda - 4, cursor_x, y_legenda + 4, fill="#7F8C8D", width=2)
-                canvas.create_line(cursor_x + 18, y_legenda - 4, cursor_x + 18, y_legenda + 4, fill="#7F8C8D", width=2)
-            else:
+    def _desenhar_linha_amostras_canvas(self, canvas, y_centro: int, itens: List[Tuple[str, str, str]]) -> None:
+        cursor_x = self.MARGEM_ESQ + 72
+        for texto, cor, estilo in itens:
+            if estilo == "COLCHETE":
+                canvas.create_line(cursor_x, y_centro, cursor_x + 18, y_centro, fill="#7F8C8D", width=2, dash=(3, 2))
+                canvas.create_line(cursor_x, y_centro - 4, cursor_x, y_centro + 4, fill="#7F8C8D", width=2)
+                canvas.create_line(cursor_x + 18, y_centro - 4, cursor_x + 18, y_centro + 4, fill="#7F8C8D", width=2)
+            elif estilo == "APERIODICA":
                 canvas.create_rectangle(
-                    cursor_x, y_legenda - 7, cursor_x + 16, y_legenda + 7, fill=cor, outline="black"
+                    cursor_x, y_centro - 7, cursor_x + 16, y_centro + 7,
+                    fill=cor, outline="black", width=2, dash=(3, 2),
                 )
-                if pontilhado:
+            elif estilo == "SERVIDOR":
+                canvas.create_rectangle(cursor_x, y_centro - 7, cursor_x + 16, y_centro + 7, fill=cor, outline="black", width=2)
+                for ax, ay, bx, by in _calcular_linhas_hachura(cursor_x, y_centro - 7, cursor_x + 16, y_centro + 7, 5):
+                    canvas.create_line(ax, ay, bx, by, fill="white", width=1)
+                canvas.create_rectangle(cursor_x, y_centro - 7, cursor_x + 16, y_centro + 7, outline="black", width=2)
+            else:
+                canvas.create_rectangle(cursor_x, y_centro - 7, cursor_x + 16, y_centro + 7, fill=cor, outline="black")
+                if estilo == "PONTILHADO":
                     for px in range(cursor_x + 3, cursor_x + 15, 4):
-                        for py in range(y_legenda - 4, y_legenda + 6, 4):
+                        for py in range(y_centro - 4, y_centro + 6, 4):
                             canvas.create_oval(px, py, px + 1, py + 1, fill="black", outline="black")
-            canvas.create_text(cursor_x + 24, y_legenda, text=texto, anchor="w", font=("Arial", 8), fill="#222222")
-            cursor_x += 178
+            canvas.create_text(cursor_x + 24, y_centro, text=texto, anchor="w", font=("Arial", 8), fill="#222222")
+            cursor_x += 235
 
-    def _desenhar_legenda_eventos_canvas(self, canvas, y_linha2: int) -> None:
-        """Desenha a segunda linha da legenda (ícones de eventos) no Canvas."""
+    def _desenhar_legenda_eventos_canvas(self, canvas, y_linha: int) -> None:
         x_ini = self.MARGEM_ESQ
-        canvas.create_text(x_ini, y_linha2, text="EVENTOS:", anchor="w", font=("Arial", 9, "bold"), fill="#111111")
+        canvas.create_text(x_ini, y_linha, text="EVENTOS:", anchor="w", font=("Arial", 9, "bold"), fill="#111111")
 
         cursor_ev_x = x_ini + 72
         for tipo_ev, rotulo_ev in self.ITENS_LEGENDA_EVENTOS:
-            self._desenhar_icone_legenda_evento_canvas(canvas, tipo_ev, cursor_ev_x + 8, y_linha2)
+            self._desenhar_icone_legenda_evento_canvas(canvas, tipo_ev, cursor_ev_x + 8, y_linha)
             canvas.create_text(
-                cursor_ev_x + 22, y_linha2, text=rotulo_ev, anchor="w", font=("Arial", 8), fill="#222222"
+                cursor_ev_x + 22, y_linha, text=rotulo_ev, anchor="w", font=("Arial", 8), fill="#222222"
             )
             cursor_ev_x += 178
 
-    def _desenhar_icone_legenda_evento_canvas(self, canvas, tipo_ev: str, cx: int, y_linha2: int) -> None:
-        """Desenha um ícone individual na barra de legenda de eventos do Canvas."""
+    @staticmethod
+    def _desenhar_icone_legenda_evento_canvas(canvas, tipo_ev: str, cx: int, y_linha: int) -> None:
         if tipo_ev == "INGRESSO":
-            canvas.create_line(cx, y_linha2 - 6, cx, y_linha2 + 5, fill="#1E8449", width=2)
-            canvas.create_polygon(cx - 4, y_linha2, cx + 4, y_linha2, cx, y_linha2 + 6, fill="#1E8449", outline="#1E8449")
+            canvas.create_line(cx, y_linha - 6, cx, y_linha + 5, fill="#1E8449", width=2)
+            canvas.create_polygon(cx - 4, y_linha, cx + 4, y_linha, cx, y_linha + 6, fill="#1E8449", outline="#1E8449")
         elif tipo_ev == "TERMINO":
-            canvas.create_line(cx, y_linha2 + 6, cx, y_linha2 - 5, fill="#1F618D", width=2)
-            canvas.create_polygon(cx - 4, y_linha2, cx + 4, y_linha2, cx, y_linha2 - 6, fill="#1F618D", outline="#1F618D")
+            canvas.create_line(cx, y_linha + 6, cx, y_linha - 5, fill="#1F618D", width=2)
+            canvas.create_polygon(cx - 4, y_linha, cx + 4, y_linha, cx, y_linha - 6, fill="#1F618D", outline="#1F618D")
         elif tipo_ev == "DEADLINE":
-            canvas.create_polygon(cx - 5, y_linha2 - 2, cx + 5, y_linha2 - 2, cx, y_linha2 + 6, fill="#C0392B", outline="black")
-            canvas.create_text(cx, y_linha2 - 6, text="!", font=("Arial", 8, "bold"), fill="#C0392B")
+            canvas.create_polygon(cx - 5, y_linha - 2, cx + 5, y_linha - 2, cx, y_linha + 6, fill="#C0392B", outline="black")
+            canvas.create_text(cx, y_linha - 6, text="!", font=("Arial", 8, "bold"), fill="#C0392B")
         elif tipo_ev == "SORTEIO":
             canvas.create_polygon(
-                cx, y_linha2 - 5, cx + 5, y_linha2, cx, y_linha2 + 5, cx - 5, y_linha2, fill="#F39C12", outline="black"
+                cx, y_linha - 5, cx + 5, y_linha, cx, y_linha + 5, cx - 5, y_linha, fill="#F39C12", outline="black"
             )
 
     # ------------------------------------------------------------------
     # Exportação de Imagem em Alta Resolução via Pillow
     # ------------------------------------------------------------------
     def exportar_para_arquivo(self, caminho_arquivo: str, dados_gantt: DadosGanttDTO) -> None:
-        """Exporta o Gráfico de Gantt completo para imagem PNG/JPG em alta resolução via Pillow."""
         tarefas_eixo_y = dados_gantt.tarefas_eixo_y
         if not tarefas_eixo_y:
             return
@@ -285,7 +326,6 @@ class DesenhistaGantt:
         img.convert("RGB").save(caminho_arquivo)
 
     def _criar_contexto_pillow(self, dados_gantt: DadosGanttDTO) -> tuple[Image.Image, ContextoPillowGantt]:
-        """Calcula as dimensões escalonadas e inicializa a imagem e o contexto de desenho Pillow."""
         escala = 2
         margem_esq = self.MARGEM_ESQ * escala
         margem_sup = self.MARGEM_SUP * escala
@@ -327,13 +367,17 @@ class DesenhistaGantt:
         )
         return img, ctx
 
-    def _desenhar_eixos_pillow(self, ctx: ContextoPillowGantt, tarefas_eixo_y: List[int], max_tick: int) -> None:
-        """Desenha os eixos X e Y e as linhas de grade verticais na imagem Pillow."""
+    @staticmethod
+    def _desenhar_eixos_pillow(ctx: ContextoPillowGantt, tarefas_eixo_y: List[str], max_tick: int) -> None:
         e = ctx.escala
         for i, id_t in enumerate(tarefas_eixo_y):
             y = ctx.margem_sup + i * ctx.passo_y
             ctx.draw.text(
-                (ctx.margem_esq - 30 * e, y + ctx.altura_tarefa // 4), f"T{id_t}", fill="black", font=ctx.fonte_rotulo
+                (ctx.margem_esq - 12 * e, y + ctx.altura_tarefa // 2),
+                _rotulo_eixo_y(id_t),
+                fill="black",
+                font=ctx.fonte_rotulo,
+                anchor="rm",
             )
 
         ctx.draw.line([(ctx.margem_esq, ctx.margem_sup - 6 * e), (ctx.margem_esq, ctx.y_eixo_x)], fill="#222222", width=2 * e)
@@ -347,18 +391,31 @@ class DesenhistaGantt:
             ctx.draw.text((x - 4 * e, ctx.y_eixo_x + 8 * e), str(tck), fill="black", font=ctx.fonte_tick)
 
     def _desenhar_segmento_pillow(self, ctx: ContextoPillowGantt, seg: SegmentoGanttDTO, y_ini: int) -> None:
-        """Desenha um bloco retangular de tarefa na imagem Pillow usando o ContextoPillowGantt."""
         e = ctx.escala
         y_fim = y_ini + ctx.altura_tarefa
         x_ini = ctx.margem_esq + seg.tick_inicio * ctx.largura_tick
         x_fim = ctx.margem_esq + seg.tick_fim * ctx.largura_tick
 
-        ctx.draw.rectangle(
-            [x_ini, y_ini, x_fim, y_fim],
-            fill=seg.cor_preenchimento,
-            outline=seg.cor_borda,
-            width=seg.largura_borda * e,
-        )
+        if seg.estilo_execucao == "APERIODICA":
+            ctx.draw.rectangle([x_ini, y_ini, x_fim, y_fim], fill=seg.cor_preenchimento)
+            self._desenhar_retangulo_tracejado_pillow(ctx.draw, x_ini, y_ini, x_fim, y_fim, seg.cor_borda, 2 * e, 5 * e)
+            if (x_fim - x_ini) > 6 * e:
+                self._desenhar_retangulo_tracejado_pillow(
+                    ctx.draw, x_ini + 2 * e, y_ini + 2 * e, x_fim - 2 * e, y_fim - 2 * e, seg.cor_texto, e, 3 * e
+                )
+        else:
+            ctx.draw.rectangle(
+                [x_ini, y_ini, x_fim, y_fim],
+                fill=seg.cor_preenchimento,
+                outline=seg.cor_borda,
+                width=seg.largura_borda * e,
+            )
+
+        if seg.estilo_execucao == "SERVIDOR":
+            cor_hachura = "#EAECEE" if seg.cor_texto == "white" else "#1C2833"
+            for ax, ay, bx, by in _calcular_linhas_hachura(int(x_ini), int(y_ini), int(x_fim), int(y_fim), 8 * e):
+                ctx.draw.line([(ax, ay), (bx, by)], fill=cor_hachura, width=e)
+            ctx.draw.rectangle([x_ini, y_ini, x_fim, y_fim], outline=seg.cor_borda, width=seg.largura_borda * e)
 
         if seg.pontilhado:
             for px in range(int(x_ini) + 3 * e, int(x_fim) - 1, 6 * e):
@@ -366,28 +423,45 @@ class DesenhistaGantt:
                     ctx.draw.ellipse([px, py, px + 2 * e, py + 2 * e], fill="black")
 
         if seg.texto:
+            cx, cy = (x_ini + x_fim) / 2, (y_ini + y_fim) / 2
+            if seg.estilo_execucao == "SERVIDOR" and seg.cor_preenchimento:
+                ctx.draw.rectangle(
+                    [cx - 10 * e, cy - 6 * e, cx + 10 * e, cy + 6 * e],
+                    fill=seg.cor_preenchimento,
+                )
             ctx.draw.text(
-                ((x_ini + x_fim) / 2 - 7 * e, (y_ini + y_fim) / 2 - 5 * e),
+                (cx, cy),
                 seg.texto,
                 fill=seg.cor_texto,
                 font=ctx.fonte_tick,
+                anchor="mm",
             )
+
+    @staticmethod
+    def _desenhar_retangulo_tracejado_pillow(
+        draw: ImageDraw.ImageDraw, x0: int, y0: int, x1: int, y1: int, cor: str, larg: int, passo: int
+    ) -> None:
+        for x in range(int(x0), int(x1), passo * 2):
+            draw.line([(x, y0), (min(x + passo, int(x1)), y0)], fill=cor, width=larg)
+            draw.line([(x, y1), (min(x + passo, int(x1)), y1)], fill=cor, width=larg)
+        for y in range(int(y0), int(y1), passo * 2):
+            draw.line([(x0, y), (x0, min(y + passo, int(y1)))], fill=cor, width=larg)
+            draw.line([(x1, y), (x1, min(y + passo, int(y1)))], fill=cor, width=larg)
 
     def _desenhar_eventos_pillow(
         self,
         ctx: ContextoPillowGantt,
         eventos: List[MarcadorEventoGanttDTO],
-        tarefas_eixo_y: List[int],
+        tarefas_eixo_y: List[str],
     ) -> None:
-        """Itera pelos marcadores de eventos e desenha cada ícone na imagem Pillow."""
         for ev in eventos:
             if ev.id_tarefa in tarefas_eixo_y:
                 y_topo = ctx.margem_sup + tarefas_eixo_y.index(ev.id_tarefa) * ctx.passo_y
                 x = ctx.margem_esq + ev.tick * ctx.largura_tick
                 self._desenhar_marcador_evento_pillow(ctx, ev.tipo, x, y_topo)
 
-    def _desenhar_marcador_evento_pillow(self, ctx: ContextoPillowGantt, tipo: str, x: int, y_topo: int) -> None:
-        """Desenha um marcador individual (INGRESSO, TERMINO, DEADLINE ou SORTEIO) via Pillow."""
+    @staticmethod
+    def _desenhar_marcador_evento_pillow(ctx: ContextoPillowGantt, tipo: str, x: int, y_topo: int) -> None:
         e = ctx.escala
         y_base = y_topo + ctx.altura_tarefa
         if tipo == "INGRESSO":
@@ -404,8 +478,8 @@ class DesenhistaGantt:
             cx, cy = x + 6 * e, y_topo + 7 * e
             ctx.draw.polygon([(cx, cy - 5 * e), (cx + 5 * e, cy), (cx, cy + 5 * e), (cx - 5 * e, cy)], fill="#F39C12")
 
-    def _desenhar_faixa_off_pillow(self, ctx: ContextoPillowGantt, segmentos_off: List[SegmentoGanttDTO]) -> None:
-        """Desenha a faixa compacta de colchetes CPU OFF na imagem Pillow."""
+    @staticmethod
+    def _desenhar_faixa_off_pillow(ctx: ContextoPillowGantt, segmentos_off: List[SegmentoGanttDTO]) -> None:
         e = ctx.escala
         y_off = ctx.y_faixa_off
         ctx.draw.text((ctx.margem_esq - 56 * e, y_off - 5 * e), "CPU OFF", fill="#616161", font=ctx.fonte_tick)
@@ -424,18 +498,13 @@ class DesenhistaGantt:
                 )
 
     def _desenhar_legenda_pillow(self, ctx: ContextoPillowGantt, resumo_off: str) -> None:
-        """Desenha a legenda de estados, eventos e o resumo de ociosidade na imagem Pillow."""
         e = ctx.escala
         y_leg = ctx.y_legenda
         ctx.draw.text((ctx.margem_esq, y_leg - 5 * e), "LEGENDA:", fill="black", font=ctx.fonte_tick)
+        self._desenhar_linha_amostras_pillow(ctx, y_leg, self.ITENS_LEGENDA_LINHA_1)
+        self._desenhar_linha_amostras_pillow(ctx, y_leg + 22 * e, self.ITENS_LEGENDA_LINHA_2)
 
-        cur_x = ctx.margem_esq + 72 * e
-        for item in self.ITENS_LEGENDA_ESTADOS:
-            self._desenhar_item_legenda_estado_pillow(ctx, cur_x, item)
-            ctx.draw.text((cur_x + 24 * e, y_leg - 5 * e), item[0], fill="#222222", font=ctx.fonte_tick)
-            cur_x += 178 * e
-
-        y_leg_ev = y_leg + 22 * e
+        y_leg_ev = y_leg + 44 * e
         ctx.draw.text((ctx.margem_esq, y_leg_ev - 5 * e), "EVENTOS:", fill="black", font=ctx.fonte_tick)
         cur_ev_x = ctx.margem_esq + 72 * e
         for tipo_ev, rotulo_ev in self.ITENS_LEGENDA_EVENTOS:
@@ -451,36 +520,41 @@ class DesenhistaGantt:
                 font=ctx.fonte_tick,
             )
 
-    def _desenhar_item_legenda_estado_pillow(
-        self,
-        ctx: ContextoPillowGantt,
-        cur_x: int,
-        item_legenda: tuple[str, str, bool, bool],
+    def _desenhar_linha_amostras_pillow(
+        self, ctx: ContextoPillowGantt, y_centro: int, itens: List[Tuple[str, str, str]]
     ) -> None:
-        """Desenha o símbolo de um estado ou colchete na legenda da imagem Pillow."""
-        _, cor_l, pont_l, col_l = item_legenda
         e = ctx.escala
-        y_leg = ctx.y_legenda
-        if col_l:
-            ctx.draw.line([(cur_x, y_leg), (cur_x + 18 * e, y_leg)], fill="#7F8C8D", width=2 * e)
-            ctx.draw.line([(cur_x, y_leg - 4 * e), (cur_x, y_leg + 4 * e)], fill="#7F8C8D", width=2 * e)
-            ctx.draw.line([(cur_x + 18 * e, y_leg - 4 * e), (cur_x + 18 * e, y_leg + 4 * e)], fill="#7F8C8D", width=2 * e)
-            return
+        cur_x = ctx.margem_esq + 72 * e
+        for texto, cor, estilo in itens:
+            x0, y0, x1, y1 = cur_x, y_centro - 6 * e, cur_x + 16 * e, y_centro + 6 * e
+            if estilo == "COLCHETE":
+                ctx.draw.line([(cur_x, y_centro), (cur_x + 18 * e, y_centro)], fill="#7F8C8D", width=2 * e)
+                ctx.draw.line([(cur_x, y_centro - 4 * e), (cur_x, y_centro + 4 * e)], fill="#7F8C8D", width=2 * e)
+                ctx.draw.line([(cur_x + 18 * e, y_centro - 4 * e), (cur_x + 18 * e, y_centro + 4 * e)], fill="#7F8C8D", width=2 * e)
+            elif estilo == "APERIODICA":
+                ctx.draw.rectangle([x0, y0, x1, y1], fill=cor)
+                self._desenhar_retangulo_tracejado_pillow(ctx.draw, x0, y0, x1, y1, "black", 2 * e, 3 * e)
+            elif estilo == "SERVIDOR":
+                ctx.draw.rectangle([x0, y0, x1, y1], fill=cor, outline="black", width=2 * e)
+                for ax, ay, bx, by in _calcular_linhas_hachura(x0, y0, x1, y1, 5 * e):
+                    ctx.draw.line([(ax, ay), (bx, by)], fill="white", width=e)
+                ctx.draw.rectangle([x0, y0, x1, y1], outline="black", width=2 * e)
+            else:
+                ctx.draw.rectangle([x0, y0, x1, y1], fill=cor, outline="black", width=e)
+                if estilo == "PONTILHADO":
+                    for px in range(cur_x + 3 * e, cur_x + 15 * e, 4 * e):
+                        for py in range(y_centro - 3 * e, y_centro + 5 * e, 4 * e):
+                            ctx.draw.ellipse([px, py, px + 2 * e, py + 2 * e], fill="black")
+            ctx.draw.text((cur_x + 24 * e, y_centro - 5 * e), texto, fill="#222222", font=ctx.fonte_tick)
+            cur_x += 235 * e
 
-        ctx.draw.rectangle([cur_x, y_leg - 6 * e, cur_x + 16 * e, y_leg + 6 * e], fill=cor_l, outline="black", width=e)
-        if pont_l:
-            for px in range(cur_x + 3 * e, cur_x + 15 * e, 4 * e):
-                for py in range(y_leg - 3 * e, y_leg + 5 * e, 4 * e):
-                    ctx.draw.ellipse([px, py, px + 2 * e, py + 2 * e], fill="black")
-
+    @staticmethod
     def _desenhar_icone_legenda_evento_pillow(
-        self,
         ctx: ContextoPillowGantt,
         tipo_ev: str,
         cx: int,
         y_leg_ev: int,
     ) -> None:
-        """Desenha um ícone de evento na legenda da imagem Pillow."""
         e = ctx.escala
         if tipo_ev == "INGRESSO":
             ctx.draw.line([(cx, y_leg_ev - 6 * e), (cx, y_leg_ev + 5 * e)], fill="#1E8449", width=2 * e)

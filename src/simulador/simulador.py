@@ -9,12 +9,12 @@ class Simulador:
     """
     Motor Central de Simulação.
     Orquestra a inicialização do Sistema Operacional, o avanço/retrocesso temporal (Time-Travel)
-    com suporte a Memento (GerenciadorHistorico) e a aplicação de modificações em tempo real.
+    com limite máximo de ticks para proteção de memória da pilha_passado e edições em tempo real.
     """
-    # Valores padrão sugeridos (Requisito 3.2)
     ALGORITMO_PADRAO: str = "rm"
     QUANTUM_PADRAO: int = 0
     QTDE_CPUS_PADRAO: int = 1
+    LIMITE_MAXIMO_TICKS: int = 1000
 
     def __init__(self) -> None:
         self.so_atual: Optional[SistemaOperacional] = None
@@ -22,10 +22,7 @@ class Simulador:
         self.ultimos_avisos: List[str] = []
 
     def carregar_arquivo(self, caminho_arquivo: str) -> List[str]:
-        """
-        Carrega e inicializa o Sistema Operacional a partir de um arquivo .txt.
-        Retorna a lista de avisos gerados (ex: tarefas aperiódicas ignoradas).
-        """
+        """Carrega o Sistema Operacional de um .txt e retorna avisos de tarefas bloqueadas."""
         config = LeitorConfiguracao.ler_arquivo(caminho_arquivo)
         self.so_atual = SistemaOperacional(
             qtde_cpus=config.qtde_cpus,
@@ -44,14 +41,10 @@ class Simulador:
         qtde_cpus: int = QTDE_CPUS_PADRAO,
         tarefas: Optional[List[TCB]] = None,
     ) -> None:
-        """
-        Inicializa o sistema por padrão com 1 única tarefa com dados zerados no estado NOVA,
-        ou atualiza os parâmetros globais de uma simulação existente.
-        """
         if self.so_atual is None:
             lista_tcbs = tarefas if tarefas is not None else [
                 TCB(
-                    id_tarefa=1,
+                    id_tarefa="1",
                     cor_hex="33A1FF",
                     instante_ingresso=0,
                     duracao=0,
@@ -75,7 +68,6 @@ class Simulador:
                 raise
 
     def adicionar_tarefa_em_execucao(self, params: ParametrosTarefa) -> None:
-        """Adiciona uma nova tarefa ao sistema preservando snapshot anterior no histórico."""
         if self.so_atual is None:
             self.inicializar_sistema_customizado(tarefas=[])
 
@@ -88,10 +80,6 @@ class Simulador:
             raise
 
     def modificar_tarefa_em_execucao(self, params: ParametrosTarefa) -> None:
-        """
-        Modifica o estado ou características de uma tarefa em qualquer passo da simulação
-        (Requisitos 1.5.2, 3.1 e 3.4), gravando o estado anterior no histórico.
-        """
         if not self.so_atual:
             raise ValueError("Nenhuma simulação ativa no momento.")
 
@@ -102,13 +90,29 @@ class Simulador:
             self.so_atual = self.historico.pilha_passado.pop()
             raise
 
-    def avancar_tick(self) -> None:
-        """Avança a simulação em exatamente 1 tick acionando o temporizador do Hardware (IRQ 0)."""
+    def remover_tarefa_em_execucao(self, id_tarefa: str) -> None:
         if not self.so_atual:
-            return
+            raise ValueError("Nenhuma simulação ativa no momento.")
+
+        self.historico.salvar_passado(self.so_atual)
+        try:
+            self.so_atual.remover_tarefa(id_tarefa)
+        except Exception:
+            self.so_atual = self.historico.pilha_passado.pop()
+            raise
+
+    def atingiu_limite_ticks(self) -> bool:
+        """Indica se o relógio atingiu o teto máximo de ticks permitido para proteção de memória."""
+        return self.so_atual is not None and self.so_atual.tick_atual >= self.LIMITE_MAXIMO_TICKS
+
+    def avancar_tick(self) -> bool:
+        """Avança 1 tick caso a simulação não tenha finalizado nem atingido o limite de ticks."""
+        if not self.so_atual or self.so_atual.finalizado() or self.atingiu_limite_ticks():
+            return False
 
         self.historico.salvar_passado(self.so_atual)
         self.so_atual.hardware.gerar_interrupcao_tick()
+        return True
 
     def retroceder_tick(self) -> bool:
         """Retrocede a simulação em 1 passo no histórico, descartando o estado/edição atual."""
@@ -118,18 +122,17 @@ class Simulador:
         self.so_atual = self.historico.retroceder(self.so_atual)
         return True
 
-    def executar_completo(self, max_ticks: int = 10000) -> bool:
-        """Executa a simulação continuamente até que todas as tarefas válidas completem 10 execuções."""
+    def executar_completo(self, max_ticks: int = LIMITE_MAXIMO_TICKS) -> bool:
+        """Executa a simulação até concluir todas as tarefas válidas ou atingir o limite de ticks."""
         if not self.so_atual:
             return True
 
-        if not any(t.duracao > 0 and t.periodo > 0 for t in self.so_atual.tarefas):
+        if not any(t.duracao > 0 and not t.eh_servidor for t in self.so_atual.tarefas):
             return True
 
-        contador = 0
+        limite_efetivo = min(max_ticks, self.LIMITE_MAXIMO_TICKS)
         while not self.so_atual.finalizado():
-            contador += 1
-            if contador > max_ticks:
+            if self.so_atual.tick_atual >= limite_efetivo:
                 return False
             self.historico.salvar_passado(self.so_atual)
             self.so_atual.hardware.gerar_interrupcao_tick()
@@ -139,4 +142,4 @@ class Simulador:
         """Retorna a linha do tempo de snapshots do Sistema Operacional até o instante atual."""
         if not self.so_atual:
             return []
-        return self.historico.pilha_passado + [self.so_atual]
+        return list(self.historico.pilha_passado) + [self.so_atual]

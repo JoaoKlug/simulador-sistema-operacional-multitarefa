@@ -48,6 +48,27 @@ class FabricaIcones:
         img_suave = img.resize(tamanho, Image.Resampling.LANCZOS)
         return ctk.CTkImage(light_image=img_suave, dark_image=img_suave, size=tamanho)
 
+    @staticmethod
+    def criar_icone_remover(tamanho: Tuple[int, int]) -> ctk.CTkImage:
+        """Gera um ícone vetorial de lixeira para remoção de tarefa."""
+        n = 64
+        img = Image.new("RGBA", (n, n), (0, 0, 0, 0))
+        draw = ImageDraw.Draw(img)
+        cor = (255, 255, 255, 255)
+
+        draw.rounded_rectangle([24, 8, 40, 14], radius=2, fill=cor)
+        draw.rounded_rectangle([12, 14, 52, 20], radius=2, fill=cor)
+
+        draw.line([(17, 22), (20, 54)], fill=cor, width=5)
+        draw.line([(47, 22), (44, 54)], fill=cor, width=5)
+        draw.line([(20, 54), (44, 54)], fill=cor, width=5)
+
+        draw.line([(27, 27), (28, 46)], fill=cor, width=4)
+        draw.line([(37, 27), (36, 46)], fill=cor, width=4)
+
+        img_suave = img.resize(tamanho, Image.Resampling.LANCZOS)
+        return ctk.CTkImage(light_image=img_suave, dark_image=img_suave, size=tamanho)
+
 
 class GerenciadorTooltip:
     """Gerencia o overlay interno de tooltips sem criar janelas Toplevel órfãs."""

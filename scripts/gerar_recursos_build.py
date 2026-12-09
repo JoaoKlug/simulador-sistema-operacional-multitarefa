@@ -2,13 +2,15 @@
 Utilitário de pré-compilação para gerar o ícone (.ico) da aplicação.
 Evita que o executável utilize o ícone padrão do PyInstaller, reduzindo falsos positivos no Windows Defender.
 """
-import os
+from pathlib import Path
 from PIL import Image, ImageDraw
 
+RAIZ_PROJETO = Path(__file__).resolve().parent.parent
 
-def gerar_icone_aplicacao(caminho_destino: str = "assets/icone_app.ico") -> None:
+
+def gerar_icone_aplicacao(caminho_destino: str = str(RAIZ_PROJETO / "assets" / "icone_app.ico")) -> None:
     """Gera um ícone multi-resolução (.ico) representando um gráfico de escalonamento de CPU."""
-    os.makedirs(os.path.dirname(caminho_destino), exist_ok=True)
+    Path(caminho_destino).parent.mkdir(parents=True, exist_ok=True)
 
     tamanho = 256
     img = Image.new("RGBA", (tamanho, tamanho), (0, 0, 0, 0))

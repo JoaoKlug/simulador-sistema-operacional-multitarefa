@@ -1,51 +1,74 @@
-from typing import List, Tuple, Dict
-from core.kernel.tcb import TCB
+import zlib
+from typing import Dict, List, Tuple
+from core.kernel.tcb import TCB, rotulo_curto_tarefa
 from core.logger import log_core
+
+
+PRAZO_SEM_LIMITE: int = 10**9
 
 
 class Escalonador:
     """
     Interface base para as políticas de escalonamento preemptivo do Kernel (Maziero, Cap. 6).
-    Define 'quem' da fila global de tarefas prontas deve receber o processador,
-    aplicando os 5 critérios obrigatórios de desempate (Requisito 4.3).
+    Ordena tanto os candidatos à CPU (periódicas e servidores) quanto a fila global
+    de tarefas aperiódicas/esporádicas prontas, aplicando os 5 critérios de desempate (Req. 4.3).
     """
-    def eleger(self, fila_prontos: List[TCB], tick_atual: int, tarefas_nas_cpus: List[int]) -> List[TCB]:
-        """Ordena e retorna a lista de tarefas prontas conforme a política e regras de desempate."""
+
+    def eleger(
+        self,
+        fila_prontos: List[TCB],
+        tick_atual: int,
+        tarefas_nas_cpus: List[str],
+        registrar_log: bool = True,
+    ) -> List[TCB]:
+        """Ordena e retorna a lista de tarefas aptas conforme a política ativa e regras de desempate."""
         for t in fila_prontos:
             t.sorteada_no_tick = False
 
-        # Contabiliza quantas tarefas empatam na prioridade principal + 4 primeiros critérios
-        contagem_empates: Dict[Tuple[int, int, int, int, int], int] = {}
+        contagem_empates: Dict[Tuple[Tuple[int, int], int, int, int, int], int] = {}
         for t in fila_prontos:
             chave4 = self._chave_quatro_criterios(t, tarefas_nas_cpus)
             contagem_empates[chave4] = contagem_empates.get(chave4, 0) + 1
 
-        # Marca tarefas que precisaram do 5º critério (sorteio) para desempatar
         for t in fila_prontos:
-            chave4 = self._chave_quatro_criterios(t, tarefas_nas_cpus)
-            if contagem_empates[chave4] > 1:
+            if contagem_empates[self._chave_quatro_criterios(t, tarefas_nas_cpus)] > 1:
                 t.sorteada_no_tick = True
 
         fila_ordenada = sorted(
             fila_prontos,
             key=lambda t: (
-                self._prioridade_principal(t),
+                self.chave_prioridade(t),
                 self.regra_desempate(t, tick_atual, tarefas_nas_cpus),
             ),
         )
-        self._registrar_decisao_eleicao(fila_ordenada, tarefas_nas_cpus)
+        if registrar_log:
+            self._registrar_decisao_eleicao(fila_ordenada, tarefas_nas_cpus)
         return fila_ordenada
 
+    def chave_prioridade(self, t: TCB) -> Tuple[int, int]:
+        """
+        Retorna a chave de prioridade principal (menor tupla = maior prioridade).
+        O Background Server (BS) fica sempre no nível 1, abaixo de periódicas e servidores PS/DS/SS.
+        """
+        if t.tipo_servidor == "BS":
+            return (1, self._prioridade_principal(t))
+        return self._prioridade_carga(t)
+
+    def _prioridade_carga(self, t: TCB) -> Tuple[int, int]:
+        raise NotImplementedError
+
     def _prioridade_principal(self, t: TCB) -> int:
-        """Retorna a métrica de prioridade principal (menor valor = maior prioridade)."""
-        raise NotImplementedError("Subclasses devem implementar _prioridade_principal.")
+        raise NotImplementedError
 
     def _rotulo_metrica(self, t: TCB) -> str:
-        """Formata a métrica principal da tarefa para exibição enxuta no log."""
-        raise NotImplementedError("Subclasses devem implementar _rotulo_metrica.")
+        raise NotImplementedError
 
-    def _registrar_decisao_eleicao(self, fila_ordenada: List[TCB], tarefas_nas_cpus: List[int]) -> None:
-        """Escreve no arquivo de log a decisão tomada pelo método eleger() e seus critérios."""
+    @staticmethod
+    def _prazo_efetivo(t: TCB) -> int:
+        """Retorna o deadline absoluto ou um sentinela alto para tarefas aperiódicas sem prazo."""
+        return t.prazo_absoluto_atual if t.prazo_relativo > 0 else PRAZO_SEM_LIMITE
+
+    def _registrar_decisao_eleicao(self, fila_ordenada: List[TCB], tarefas_nas_cpus: List[str]) -> None:
         origem = f"{self.__class__.__name__}.eleger"
         if not fila_ordenada:
             log_core(origem, "Fila de prontos vazia -> nenhuma tarefa apta a disputar a CPU.")
@@ -65,68 +88,70 @@ class Escalonador:
         complemento = f" | {' ; '.join(desempates)}" if desempates else ""
         log_core(origem, f"Fila de prioridade ordenada: [{itens_ord}]{complemento}.")
 
-    def _descrever_desempate(self, t1: TCB, t2: TCB, tarefas_nas_cpus: List[int]) -> str:
-        """Identifica qual critério desempatou duas tarefas adjacentes caso empatem na prioridade principal."""
-        if self._prioridade_principal(t1) != self._prioridade_principal(t2):
+    def _descrever_desempate(self, t1: TCB, t2: TCB, tarefas_nas_cpus: List[str]) -> str:
+        if self.chave_prioridade(t1) != self.chave_prioridade(t2):
             return ""
-        par = f"(T{t1.id_tarefa} vs T{t2.id_tarefa})"
+        r1, r2 = rotulo_curto_tarefa(t1.id_tarefa), rotulo_curto_tarefa(t2.id_tarefa)
+        par = f"({r1} vs {r2})"
         if (t1.id_tarefa in tarefas_nas_cpus) != (t2.id_tarefa in tarefas_nas_cpus):
-            return f"Desempate 1º {par}: T{t1.id_tarefa} já estava executando na CPU"
-        if t1.prazo_absoluto_atual != t2.prazo_absoluto_atual:
-            return f"Desempate 2º {par}: menor DeadLine Abs. ({t1.prazo_absoluto_atual} < {t2.prazo_absoluto_atual})"
+            return f"Desempate 1º {par}: {r1} já estava executando na CPU"
+        if self._prazo_efetivo(t1) != self._prazo_efetivo(t2):
+            return f"Desempate 2º {par}: menor DeadLine Abs. ({self._prazo_efetivo(t1)} < {self._prazo_efetivo(t2)})"
         if t1.instante_ingresso != t2.instante_ingresso:
             return f"Desempate 3º {par}: menor Ingresso ({t1.instante_ingresso} < {t2.instante_ingresso})"
         if t1.duracao != t2.duracao:
             return f"Desempate 4º {par}: menor Duração ({t1.duracao} < {t2.duracao})"
-        return f"Desempate 5º {par}: Sorteio determinístico venceu para T{t1.id_tarefa}"
+        return f"Desempate 5º {par}: Sorteio determinístico venceu para {r1}"
 
-    def _chave_quatro_criterios(self, t: TCB, tarefas_nas_cpus: List[int]) -> Tuple[int, int, int, int, int]:
-        """Retorna a tupla com a prioridade principal e os 4 primeiros critérios determinísticos."""
+    def _chave_quatro_criterios(
+        self, t: TCB, tarefas_nas_cpus: List[str]
+    ) -> Tuple[Tuple[int, int], int, int, int, int]:
         executava = 0 if t.id_tarefa in tarefas_nas_cpus else 1
         return (
-            self._prioridade_principal(t),
+            self.chave_prioridade(t),
             executava,
-            t.prazo_absoluto_atual,
+            self._prazo_efetivo(t),
             t.instante_ingresso,
             t.duracao,
         )
 
-    def regra_desempate(self, t: TCB, tick_atual: int, tarefas_nas_cpus: List[int]) -> Tuple[int, int, int, int, int]:
-        """
-        Critérios obrigatórios de desempate em ordem estrita (Requisito 4.3):
-        1. Tarefa executando imediatamente antes (evita troca de contexto desnecessária)
-        2. Menor prazo absoluto (deadline)
-        3. Menor instante de ingresso original
-        4. Menor duração de computação
-        5. Sorteio determinístico reproduzível (permite Time-Travel consistente)
-        """
+    def regra_desempate(
+        self, t: TCB, tick_atual: int, tarefas_nas_cpus: List[str]
+    ) -> Tuple[int, int, int, int, int]:
+        """Critérios obrigatórios de desempate em ordem estrita (Requisito 4.3)."""
         executava = 0 if t.id_tarefa in tarefas_nas_cpus else 1
-        sorteio = ((t.id_tarefa * 1103515245 + (tick_atual + 1) * 12345 + 6789) & 0x7FFFFFFF)
-        return (executava, t.prazo_absoluto_atual, t.instante_ingresso, t.duracao, sorteio)
+        semente_id = zlib.crc32(t.id_tarefa.encode("utf-8"))
+        sorteio = ((semente_id * 1103515245 + (tick_atual + 1) * 12345 + 6789) & 0x7FFFFFFF)
+        return (executava, self._prazo_efetivo(t), t.instante_ingresso, t.duracao, sorteio)
 
 
 class EscalonadorRM(Escalonador):
-    """
-    Política Rate Monotonic (RM — Requisito 4.1).
-    Prioridade fixa/estática baseada na frequência: menor período = maior prioridade.
-    """
+    """Política Rate Monotonic (RM): menor período = maior prioridade."""
+
     def _prioridade_principal(self, t: TCB) -> int:
-        return t.periodo
+        return abs(t.periodo)
+
+    def _prioridade_carga(self, t: TCB) -> Tuple[int, int]:
+        if t.eh_aperiodica:
+            return (1, 0)
+        return (0, abs(t.periodo))
 
     def _rotulo_metrica(self, t: TCB) -> str:
-        return f"T{t.id_tarefa}(P={t.periodo})"
+        return f"{rotulo_curto_tarefa(t.id_tarefa)}(P={t.periodo})"
 
 
 class EscalonadorEDF(Escalonador):
-    """
-    Política Earliest Deadline First (EDF — Requisito 4.1).
-    Prioridade dinâmica baseada na urgência: menor prazo absoluto atual = maior prioridade.
-    """
+    """Política Earliest Deadline First (EDF): menor prazo absoluto atual = maior prioridade."""
+
     def _prioridade_principal(self, t: TCB) -> int:
-        return t.prazo_absoluto_atual
+        return self._prazo_efetivo(t)
+
+    def _prioridade_carga(self, t: TCB) -> Tuple[int, int]:
+        tier = 0 if t.prazo_relativo > 0 else 1
+        return (tier, self._prazo_efetivo(t))
 
     def _rotulo_metrica(self, t: TCB) -> str:
-        return f"T{t.id_tarefa}(DL_Abs={t.prazo_absoluto_atual})"
+        return f"{rotulo_curto_tarefa(t.id_tarefa)}(DL_Abs={t.prazo_absoluto_atual})"
 
 
 def criar_escalonador(algoritmo: str) -> Escalonador:

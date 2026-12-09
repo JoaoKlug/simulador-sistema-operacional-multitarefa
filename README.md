@@ -2,9 +2,9 @@
 
 Simulador visual e interativo de um **Sistema Operacional Multitarefa Preemptivo de Tempo Compartilhado**, desenvolvido em **Python 3.12+ estritamente tipado** com interface gráfica em `CustomTkinter` e exportação completa de Gráficos de Gantt em alta resolução via `Pillow`.
 
-O projeto implementa integralmente os requisitos do **Projeto A** especificados pelo **Prof. Dr. Marco Aurélio Wehrmeister** (`requisitos_funcionais.pdf`) e fundamenta toda a sua arquitetura nos conceitos clássicos do livro ***Sistemas Operacionais: Conceitos e Mecanismos*** do **Prof. Dr. Carlos Alberto Maziero** (`Sistemas Operacionais_ Conceitos e Mecanismos.pdf`).
+O projeto implementa os requisitos dos **Projetos A e B** especificados pelo **Prof. Dr. Marco Aurélio Wehrmeister** (`docs/referencias/requisitos_funcionais.pdf` e `docs/referencias/requisitosB.pdf`), fundamentando sua arquitetura em ***Sistemas Operacionais: Conceitos e Mecanismos*** do **Prof. Dr. Carlos Alberto Maziero** e em ***Sistemas de Tempo Real*** (`docs/referencias/terefas_aperiodicas.pdf`).
 
-> 📄 **Documentação Técnica Completa:** Para consultar o detalhamento de todos os requisitos funcionais, a fundamentação teórica capítulo a capítulo no livro do Prof. Maziero e a análise arquitetural das classes, consulte o arquivo `documentacao.md`.
+> 📄 **Documentação Técnica e Guia Visual:** Para consultar o detalhamento de todos os requisitos funcionais, a fundamentação teórica capítulo a capítulo no livro do Prof. Maziero e a análise arquitetural das classes, consulte `docs/documentacao.md` e o guia visual `docs/passo_a_passo.md`.
 
 ---
 
@@ -14,6 +14,10 @@ O projeto implementa integralmente os requisitos do **Projeto A** especificados 
   * **RM (*Rate Monotonic*):** Prioridade estática inversamente proporcional ao período da tarefa.
   * **EDF (*Earliest Deadline First*):** Prioridade dinâmica inversamente proporcional ao prazo absoluto (*deadline*) atual.
   * **5 Critérios Estritos de Desempate:** Continuidade na CPU, menor prazo, menor instante de ingresso, menor duração e sorteio (com indicador gráfico $\diamond$ no Gantt).
+* **Tarefas Aperiódicas, Esporádicas e Servidores de Tempo Real (Etapa B):**
+  * Suporte a tarefas aperiódicas (`periodo == 0`), esporádicas (`periodo < 0` com validação de intervalo mínimo em `lista_eventos`) e servidores periódicos (`BSxx`, `PSxx`, `DSxx` e `SSxx`).
+  * Teste de escalonabilidade antes da admissão de qualquer tarefa, bloqueando individualmente apenas tarefas não escalonáveis.
+  * Diferenciação visual no Gráfico de Gantt entre tarefas periódicas (sólido), servidores (hachura diagonal `///`) e tarefas aperiódicas/esporádicas (borda tracejada espessa).
 * **Hardware Físico com Temporizador, IVT e Interrupção (IRQ 0):**
   * A classe `Hardware` agrega os processadores (`CPU` $1 \dots N$) e o relógio físico, mantendo o registro da rotina de tratamento na Tabela de Interrupções (IVT) e disparando autonomamente a interrupção de *tick* (`gerar_interrupcao_tick`) para o `Kernel`.
   * Minimização de ociosidade com fila global de prontos, execução de ciclo de instrução pela própria `CPU` (`executar_ciclo`), desligamento automático de CPUs sem tarefas (`registrar_ociosidade`) e exibição do tempo desligado no Gráfico de Gantt (`CPU OFF`).
@@ -56,14 +60,22 @@ simulador-sistema-operacional-multitarefa/
 │   │   └── controlador_app.py              # Conversão do domínio em DTOs para a GUI
 │   └── gui/                                # Camada Visual 100% Dummy (Passive View)
 │       ├── janela_app.py                   # Orquestrador da janela principal e barra de TCBs
-│       ├── painel_logs.py                  # Sidebar direita retrátil 'Logs' (funções do core)
 │       ├── modais_edicao.py                # Diálogos modais de configuração do sistema e tarefas
 │       ├── utilitarios_gui.py              # Fábrica de ícones vetoriais e gerenciador de tooltips
 │       └── desenhista_gantt.py             # Renderizador Canvas (tela) e Pillow (exportação PNG)
+├── assets/                                 # Ícone e recursos visuais da aplicação
+├── docs/                                   # Documentação técnica, guia passo a passo, prints e PDFs
+│   ├── documentacao.md                     # Documentação técnica, requisitos e análise arquitetural
+│   ├── passo_a_passo.md                    # Guia visual das telas e interação com o núcleo
+│   ├── prints/                             # Capturas de tela utilizadas na documentação
+│   └── referencias/                        # Especificações do projeto e referências bibliográficas (PDF)
 ├── exemplos/                               # Arquivos .txt de exemplo (RM e EDF)
+├── scripts/                                # Scripts de compilação e empacotamento Windows (.exe)
+│   ├── compilar_windows.bat                # Script automatizado de geração do executável standalone
+│   ├── gerar_recursos_build.py             # Gerador do ícone multi-resolução (.ico)
+│   ├── principal.spec                      # Especificação de build do PyInstaller
+│   └── version_info.txt                    # Metadados de versão do executável Windows
 ├── requisitos.txt                          # Dependências do projeto Python
-├── compilar_windows.bat                    # Script de geração do executável standalone (.exe)
-├── documentacao.md                         # Documentação técnica, requisitos e análise arquitetural
 └── README.md                               # Guia rápido do repositório
 ```
 
@@ -84,11 +96,11 @@ simulador-sistema-operacional-multitarefa/
 
 ## 📦 Como Compilar o Executável Standalone (`.exe`)
 
-Execute o script `compilar_windows.bat` ou rode manualmente no terminal:
+Execute o script `scripts\compilar_windows.bat` ou rode manualmente na raiz do projeto:
 ```bash
-pyinstaller --onefile --windowed src/principal.py
+pyinstaller --clean --noconfirm scripts/principal.spec
 ```
-O executável independente será gerado na pasta `dist/principal.exe`.
+O executável independente será gerado na pasta `dist/SimuladorSO.exe`.
 
 ---
 

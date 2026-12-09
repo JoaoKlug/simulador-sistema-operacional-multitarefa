@@ -27,10 +27,6 @@ class CPU:
         """Desaloca a tarefa atual da CPU."""
         self.tcb_atual = None
 
-    def esta_livre(self) -> bool:
-        """Indica se a CPU não possui tarefa em execução no momento."""
-        return self.tcb_atual is None
-
     def registrar_ociosidade(self) -> None:
         """
         Desliga o processador no ciclo atual por ausência de tarefas prontas
@@ -47,11 +43,11 @@ class CPU:
         - Caso contrário, registra 1 tick de ociosidade (CPU desligada).
         """
         if self.tcb_atual is not None:
-            self.tcb_atual.tempo_ja_executado += 1
+            if not self.tcb_atual.eh_servidor:
+                self.tcb_atual.tempo_ja_executado += 1
             log_core(
                 "CPU.executar_ciclo",
-                f"C{self.id_cpu} executou 1 ciclo da tarefa T{self.tcb_atual.id_tarefa} "
-                f"(progresso no ciclo atual: {self.tcb_atual.tempo_ja_executado}/{self.tcb_atual.duracao}).",
+                f"C{self.id_cpu} executou 1 ciclo de {self.tcb_atual.id_tarefa}.",
             )
             return self.tcb_atual
         self.registrar_ociosidade()

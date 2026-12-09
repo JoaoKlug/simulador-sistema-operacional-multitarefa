@@ -10,14 +10,14 @@
 
 O projeto consiste em um software de simulação visual e interativa de um **Sistema Operacional Multitarefa Preemptivo de Tempo Compartilhado**, projetado para permitir o estudo prático e a inspeção passo a passo dos mecanismos internos de gerência de tarefas e políticas de escalonamento de tempo real.
 
-De acordo com a especificação oficial (`requisitos_funcionais.pdf`), os objetivos pedagógicos e técnicos são:
+De acordo com a especificação oficial (`docs/referencias/requisitos_funcionais.pdf`), os objetivos pedagógicos e técnicos são:
 1. **Gerenciamento e Escalonamento de Tarefas:** Aprofundar o estudo sobre a implementação de escalonadores preemptivos, a execução concorrente de múltiplas tarefas em múltiplos processadores e a representação gráfica temporal dessa execução (Gráfico de Gantt).
 2. **Interação e Sincronização entre Tarefas:** Aprimorar o conhecimento sobre serviços de exclusão mútua e sincronização encontrados em sistemas operacionais multitarefa (escopo expandido no Projeto B).
 3. **Problemas Clássicos de Escalonamento:** Compreender e tratar anomalias de escalonamento e concorrência, tais como inanição (*starvation*), inversão de prioridades e impasse (*deadlock*).
 
 ---
 
-## 2. Requisitos Funcionais (Extraídos de `requisitos_funcionais.pdf`)
+## 2. Requisitos Funcionais (Extraídos de `docs/referencias/requisitos_funcionais.pdf`)
 
 ### 2.1. Requisitos Gerais (Comuns aos Projetos A e B)
 

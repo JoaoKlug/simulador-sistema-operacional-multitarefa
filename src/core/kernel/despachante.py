@@ -1,6 +1,6 @@
 from typing import List, Dict, Optional
 from core.hardware.cpu import CPU
-from core.kernel.tcb import TCB
+from core.kernel.tcb import TCB, rotulo_curto_tarefa
 from core.kernel.gerenciador_tarefas import GerenciadorTarefas
 from core.logger import log_core
 from core.processos.estado_tarefa import EstadoTarefa
@@ -27,7 +27,7 @@ class Despachante:
         info_cpu = f" da C{id_cpu_anterior}" if id_cpu_anterior is not None else ""
         log_core(
             "Despachante.salvar_contexto",
-            f"Preempção: contexto de T{tcb.id_tarefa} salvo no TCB (retirada{info_cpu}: EXECUTANDO -> PRONTA).",
+            f"Preempção: contexto de {rotulo_curto_tarefa(tcb.id_tarefa)} salvo no TCB (retirada{info_cpu}: EXECUTANDO -> PRONTA).",
         )
 
     def restaurar_contexto(self, tcb: TCB, cpu: CPU) -> None:
@@ -40,7 +40,7 @@ class Despachante:
         cpu.alocar_tarefa(tcb)
         log_core(
             "Despachante.restaurar_contexto",
-            f"Contexto de T{tcb.id_tarefa} restaurado na C{cpu.id_cpu} (PRONTA -> EXECUTANDO).",
+            f"Contexto de {rotulo_curto_tarefa(tcb.id_tarefa)} restaurado na C{cpu.id_cpu} (PRONTA -> EXECUTANDO).",
         )
 
     def despachar(
@@ -79,7 +79,7 @@ class Despachante:
 
         partes_despacho = [acoes_cpus[c.id_cpu] for c in cpus if c.id_cpu in acoes_cpus]
         if nao_eleitas:
-            espera_str = ", ".join(f"T{t.id_tarefa}" for t in nao_eleitas)
+            espera_str = ", ".join(rotulo_curto_tarefa(t.id_tarefa) for t in nao_eleitas)
             partes_despacho.append(f"Aguardando na fila PRONTA: [{espera_str}]")
 
         log_core("Despachante.despachar", " | ".join(partes_despacho))
@@ -109,7 +109,7 @@ class Despachante:
                 mantida.estado = EstadoTarefa.EXECUTANDO
                 mantida.id_cpu_alocada = cpu.id_cpu
                 cpu.alocar_tarefa(mantida)
-                acoes_cpus[cpu.id_cpu] = f"C{cpu.id_cpu} manteve T{mantida.id_tarefa} (sem troca de contexto)"
+                acoes_cpus[cpu.id_cpu] = f"C{cpu.id_cpu} manteve {rotulo_curto_tarefa(mantida.id_tarefa)} (sem troca de contexto)"
             else:
                 cpu.liberar()
                 cpus_livres.append(cpu)
@@ -132,9 +132,9 @@ class Despachante:
         self.restaurar_contexto(tcb_eleito, cpu)
         if tcb_antigo is not None and tcb_antigo.id_tarefa != tcb_eleito.id_tarefa:
             acoes_cpus[cpu.id_cpu] = (
-                f"C{cpu.id_cpu}: trocou contexto de T{tcb_antigo.id_tarefa} (preemptada) "
-                f"para T{tcb_eleito.id_tarefa} (EXECUTANDO)"
+                f"C{cpu.id_cpu}: trocou contexto de {rotulo_curto_tarefa(tcb_antigo.id_tarefa)} (preemptada) "
+                f"para {rotulo_curto_tarefa(tcb_eleito.id_tarefa)} (EXECUTANDO)"
             )
             return
 
-        acoes_cpus[cpu.id_cpu] = f"C{cpu.id_cpu}: alocou T{tcb_eleito.id_tarefa} (PRONTA -> EXECUTANDO)"
+        acoes_cpus[cpu.id_cpu] = f"C{cpu.id_cpu}: alocou {rotulo_curto_tarefa(tcb_eleito.id_tarefa)} (PRONTA -> EXECUTANDO)"

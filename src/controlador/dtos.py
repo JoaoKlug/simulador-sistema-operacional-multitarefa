@@ -5,12 +5,13 @@ from typing import List, Optional
 @dataclass(frozen=True)
 class DadosEdicaoTarefaDTO:
     """DTO imutável de entrada agrupando os atributos para criação ou edição de uma tarefa."""
-    id_tarefa: int
+    id_tarefa: str
     cor_hex: str
     instante_ingresso: int
     duracao: int
     periodo: int
     prazo_relativo: int
+    lista_eventos: str = ""
     novo_estado: str = "NOVA"
     tempo_ja_executado: int = 0
 
@@ -28,13 +29,13 @@ class DadosCabecalhoDTO:
     algoritmo_atual: str
     quantum_atual: int
     qtde_cpus_atual: int
-    proximo_id_sugerido: int
+    proximo_id_sugerido: str
 
 
 @dataclass(frozen=True)
 class CardTCBDTO:
     """DTO imutável representando um cartão de TCB na barra horizontal inferior da GUI."""
-    id_tarefa: int
+    id_tarefa: str
     titulo: str
     cor_indicador: str
     nome_estado: str
@@ -43,20 +44,23 @@ class CardTCBDTO:
     texto_prazo_absoluto: str
     texto_execucoes: str
     esta_atrasada: bool
-    # Campos brutos para autopreenchimento do modal de edição manual (Requisito 3.2 e 3.4)
     cor_hex: str
     instante_ingresso: int
     duracao: int
     periodo: int
     prazo_relativo: int
     tempo_ja_executado: int
+    lista_eventos: str = ""
     linhas_informacao: List[str] = field(default_factory=list)
 
 
 @dataclass(frozen=True)
 class SegmentoGanttDTO:
-    """DTO imutável para um bloco retangular contínuo no Gráfico de Gantt."""
-    id_tarefa: int
+    """
+    DTO imutável para um bloco retangular contínuo no Gráfico de Gantt.
+    estilo_execucao: 'PADRAO' (periódica), 'SERVIDOR' (hachurado) ou 'APERIODICA' (borda tracejada).
+    """
+    id_tarefa: str
     tick_inicio: int
     tick_fim: int
     estado: str
@@ -66,6 +70,7 @@ class SegmentoGanttDTO:
     texto: str
     cor_texto: str
     pontilhado: bool = False
+    estilo_execucao: str = "PADRAO"
 
 
 @dataclass(frozen=True)
@@ -74,7 +79,7 @@ class MarcadorEventoGanttDTO:
     DTO imutável para um ícone/seta de evento exato no Gráfico de Gantt.
     Tipos: 'INGRESSO', 'TERMINO', 'DEADLINE', 'SORTEIO'.
     """
-    id_tarefa: int
+    id_tarefa: str
     tick: int
     tipo: str
 
@@ -83,7 +88,7 @@ class MarcadorEventoGanttDTO:
 class DadosGanttDTO:
     """DTO consolidado entregue ao DesenhistaGantt (100% independente do domínio)."""
     max_tick: int
-    tarefas_eixo_y: List[int]
+    tarefas_eixo_y: List[str]
     cpus_ids: List[int] = field(default_factory=list)
     segmentos: List[SegmentoGanttDTO] = field(default_factory=list)
     eventos: List[MarcadorEventoGanttDTO] = field(default_factory=list)
