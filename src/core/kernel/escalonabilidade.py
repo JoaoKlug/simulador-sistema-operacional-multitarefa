@@ -1,8 +1,7 @@
 import math
-from typing import List, Optional
+from typing import List, Optional, Set, Tuple
 from core.kernel.tcb import TCB
 from core.processos.estado_tarefa import EstadoTarefa
-
 
 EPSILON: float = 1e-9
 
@@ -13,16 +12,21 @@ def avaliar_admissao_tarefa(
     algoritmo: str,
     qtde_cpus: int,
 ) -> Optional[str]:
-    """
-    Executa o teste de escalonabilidade antes de aceitar uma tarefa no sistema (Requisito 3).
-    Retorna None quando o conjunto permanece escalonável, ou a justificativa textual do bloqueio.
-    """
     if candidata.duracao <= 0:
         return None
 
-    erro_individual = _validar_limites_individuais(candidata)
-    if erro_individual:
-        return erro_individual
+    if candidata.eh_servidor and candidata.periodo <= 0:
+        return f"Servidor '{candidata.id_tarefa}' bloqueado: servidores devem ter período maior que zero."
+    if candidata.prazo_relativo > 0 and candidata.duracao > candidata.prazo_relativo:
+        return (
+            f"Tarefa '{candidata.id_tarefa}' bloqueada: duração ({candidata.duracao}) "
+            f"maior que o prazo relativo ({candidata.prazo_relativo})."
+        )
+    if candidata.periodo != 0 and candidata.duracao > abs(candidata.periodo):
+        return (
+            f"Tarefa '{candidata.id_tarefa}' bloqueada: duração ({candidata.duracao}) "
+            f"maior que o período ({abs(candidata.periodo)})."
+        )
 
     conjunto = [
         t for t in tarefas_existentes
@@ -36,31 +40,34 @@ def avaliar_admissao_tarefa(
     return _validar_nivel_servidores(conjunto, candidata, qtde_cpus)
 
 
-def _validar_limites_individuais(candidata: TCB) -> Optional[str]:
-    """Verifica condições necessárias básicas de viabilidade temporal da própria tarefa."""
-    if candidata.eh_servidor and candidata.periodo <= 0:
-        return f"Servidor '{candidata.id_tarefa}' bloqueado: servidores devem ter período maior que zero."
+def filtrar_tarefas_escalonaveis(
+    candidatos: List[Tuple[int, TCB]],
+    algoritmo: str,
+    qtde_cpus: int,
+) -> Tuple[List[TCB], List[str]]:
+    ativos = [(linha, t) for linha, t in candidatos if t.duracao > 0 and t.estado != EstadoTarefa.FINALIZADA]
+    ordem = sorted(ativos, key=lambda item: 0 if (item[1].eh_periodica or item[1].eh_servidor) else 1)
 
-    if candidata.prazo_relativo > 0 and candidata.duracao > candidata.prazo_relativo:
-        return (
-            f"Tarefa '{candidata.id_tarefa}' bloqueada: duração ({candidata.duracao}) "
-            f"maior que o prazo relativo ({candidata.prazo_relativo})."
-        )
+    aceitas: List[TCB] = []
+    ids_aceitos: Set[str] = set()
+    avisos: List[str] = []
 
-    if candidata.periodo != 0 and candidata.duracao > abs(candidata.periodo):
-        return (
-            f"Tarefa '{candidata.id_tarefa}' bloqueada: duração ({candidata.duracao}) "
-            f"maior que o período ({abs(candidata.periodo)})."
-        )
+    for num_linha, tcb in ordem:
+        motivo = avaliar_admissao_tarefa(aceitas, tcb, algoritmo, qtde_cpus)
+        if motivo:
+            avisos.append(f"Linha {num_linha}: {motivo}" if num_linha > 0 else motivo)
+        else:
+            aceitas.append(tcb)
+            ids_aceitos.add(tcb.id_tarefa)
 
-    return None
+    preservados = [
+        t for _, t in candidatos
+        if t.duracao <= 0 or t.estado == EstadoTarefa.FINALIZADA or t.id_tarefa in ids_aceitos
+    ]
+    return preservados, avisos
 
 
 def _validar_nivel_cpu(conjunto: List[TCB], algoritmo: str, qtde_cpus: int) -> Optional[str]:
-    """
-    Nível 1: valida a carga periódica + servidores com garantia (PS, DS, SS) nas CPUs.
-    O Background Server (BS) executa apenas na ociosidade e não impõe interferência periódica.
-    """
     carga_cpu = [t for t in conjunto if t.eh_periodica or (t.eh_servidor and t.tipo_servidor != "BS")]
     if not carga_cpu:
         return None
@@ -71,11 +78,6 @@ def _validar_nivel_cpu(conjunto: List[TCB], algoritmo: str, qtde_cpus: int) -> O
             return f"utilização EDF na CPU ({u_total:.3f}) excede o limite ({qtde_cpus:.3f})."
         return None
 
-    return _validar_rm_cpu(carga_cpu, qtde_cpus)
-
-
-def _validar_rm_cpu(carga_cpu: List[TCB], qtde_cpus: int) -> Optional[str]:
-    """Valida escalonabilidade RM (Liu & Layland Eq. [2] e ajuste Deferrable Server Eq. [19])."""
     servidores_ds = [t for t in carga_cpu if t.tipo_servidor == "DS"]
     if servidores_ds:
         u_ds = sum(t.duracao / t.periodo for t in servidores_ds)
@@ -103,7 +105,6 @@ def _validar_rm_cpu(carga_cpu: List[TCB], qtde_cpus: int) -> Optional[str]:
 
 
 def _validar_nivel_servidores(conjunto: List[TCB], candidata: TCB, qtde_cpus: int) -> Optional[str]:
-    """Nível 2: valida se tarefas esporádicas e aperiódicas cabem na capacidade dos servidores."""
     servidores = [t for t in conjunto if t.eh_servidor]
     esporadicas = [t for t in conjunto if t.eh_esporadica]
     aperiodicas = [t for t in conjunto if t.eh_aperiodica]
@@ -115,8 +116,7 @@ def _validar_nivel_servidores(conjunto: List[TCB], candidata: TCB, qtde_cpus: in
         )
 
     if esporadicas:
-        serv_garantidos = [s for s in servidores if s.tipo_servidor != "BS"]
-        u_serv = sum(s.duracao / s.periodo for s in serv_garantidos)
+        u_serv = sum(s.duracao / s.periodo for s in servidores if s.tipo_servidor != "BS")
         u_esp = sum(t.duracao / abs(t.periodo) for t in esporadicas)
         if u_esp > u_serv + EPSILON:
             return (
@@ -124,18 +124,7 @@ def _validar_nivel_servidores(conjunto: List[TCB], candidata: TCB, qtde_cpus: in
                 f"({u_esp:.3f}) excede a capacidade dos servidores ({u_serv:.3f})."
             )
 
-    return _validar_aperiodicas(conjunto, servidores, aperiodicas, qtde_cpus)
-
-
-def _validar_aperiodicas(
-    conjunto: List[TCB],
-    servidores: List[TCB],
-    aperiodicas: List[TCB],
-    qtde_cpus: int,
-) -> Optional[str]:
-    """Verifica se cada tarefa aperiódica com prazo respeita a folga da CPU e dos servidores."""
-    u_periodicas = sum(t.duracao / t.periodo for t in conjunto if t.eh_periodica)
-    folga_cpu = qtde_cpus - u_periodicas
+    folga_cpu = qtde_cpus - sum(t.duracao / t.periodo for t in conjunto if t.eh_periodica)
     tem_bs = any(s.tipo_servidor == "BS" for s in servidores)
 
     for tarefa in aperiodicas:
@@ -148,9 +137,7 @@ def _validar_aperiodicas(
                 f"excede a folga disponível após as tarefas periódicas ({folga_cpu:.3f})."
             )
         if not tem_bs:
-            cap_janela = sum(
-                math.ceil(tarefa.prazo_relativo / s.periodo) * s.duracao for s in servidores
-            )
+            cap_janela = sum(math.ceil(tarefa.prazo_relativo / s.periodo) * s.duracao for s in servidores)
             if tarefa.duracao > cap_janela:
                 return (
                     f"Tarefa aperiódica '{tarefa.id_tarefa}' bloqueada: duração ({tarefa.duracao}) "

@@ -1,15 +1,14 @@
-import re
-from typing import List, Optional
-from core.hardware.cpu import CPU
-from core.hardware.hardware import Hardware
-from core.kernel.escalonabilidade import avaliar_admissao_tarefa
+import os
+from typing import List, Optional, Set, Tuple
+from core.hardware import CPU, Hardware
+from core.kernel.escalonabilidade import avaliar_admissao_tarefa, filtrar_tarefas_escalonaveis
+from core.kernel.escalonador import validar_algoritmo
 from core.kernel.kernel import Kernel
 from core.kernel.tcb import (
     TCB,
     EventoTarefaTick,
     ParametrosTarefa,
-    identificar_tipo_servidor,
-    interpretar_lista_eventos,
+    criar_tcb_validado,
     normalizar_id_tarefa,
     rotulo_curto_tarefa,
 )
@@ -17,32 +16,25 @@ from core.logger import limpar_log, log_core, log_secao
 from core.processos.estado_tarefa import EstadoTarefa
 
 
-class SistemaOperacional:
-    """
-    Fachada Principal do Sistema Operacional (Maziero, Cap. 2, Figura 2.1).
-    Integra o Hardware físico e o Núcleo Monolítico (Kernel), oferecendo interface
-    unificada e validada (incluindo teste de escalonabilidade — Requisito 3 da Etapa B).
-    """
-    PADRAO_COR_HEX = re.compile(r"^[0-9A-Fa-f]{6}$")
+def validar_parametros_sistema(algoritmo: str, quantum: int, qtde_cpus: int) -> str:
+    algo = validar_algoritmo(algoritmo)
+    if qtde_cpus < 1:
+        raise ValueError("A quantidade de processadores (CPUs) deve ser no mínimo 1.")
+    if quantum < 0:
+        raise ValueError("O quantum não pode ser negativo.")
+    return algo
 
-    def __init__(
-        self,
-        qtde_cpus: int,
-        algoritmo: str,
-        quantum: int,
-        tarefas: List[TCB],
-    ) -> None:
-        if qtde_cpus < 1:
-            raise ValueError("A quantidade de processadores (CPUs) deve ser no mínimo 1.")
-        if quantum < 0:
-            raise ValueError("O quantum não pode ser negativo.")
+
+class SistemaOperacional:
+    def __init__(self, qtde_cpus: int, algoritmo: str, quantum: int, tarefas: List[TCB]) -> None:
+        algo = validar_parametros_sistema(algoritmo, quantum, qtde_cpus)
 
         limpar_log()
         log_secao("INICIALIZAÇÃO DO SISTEMA OPERACIONAL (TICK 0)")
 
         self.quantum_global: int = quantum
         self.hardware: Hardware = Hardware(qtde_cpus=qtde_cpus, tick_inicial=0)
-        self.kernel: Kernel = Kernel(hardware=self.hardware, algoritmo=algoritmo, tcbs=tarefas)
+        self.kernel: Kernel = Kernel(hardware=self.hardware, algoritmo=algo, tcbs=tarefas)
 
         tarefas_resumo = [
             f"{rotulo_curto_tarefa(t.id_tarefa)}(Ing={t.instante_ingresso}, Dur={t.duracao}, P={t.periodo}, DL={t.prazo_relativo})"
@@ -52,158 +44,202 @@ class SistemaOperacional:
         texto_tarefas = ", ".join(tarefas_resumo) if tarefas_resumo else "1 tarefa padrão (NOVA, parâmetros zerados)"
         log_core(
             "SistemaOperacional.__init__",
-            f"Sistema inicializado | CPUs={qtde_cpus} | Política={algoritmo.upper()} | Quantum={quantum} | Tarefas=[{texto_tarefas}].",
+            f"CPUs={qtde_cpus} | Política={algo.upper()} | Quantum={quantum} | Tarefas=[{texto_tarefas}].",
         )
 
-    def modificar_parametros_sistema(self, algoritmo: str, quantum: int, qtde_cpus: int) -> None:
-        """Altera parâmetros globais do sistema validando a escalonabilidade do conjunto atual."""
-        if qtde_cpus < 1:
-            raise ValueError("Modificação inválida: a quantidade de CPUs deve ser no mínimo 1.")
-        if quantum < 0:
-            raise ValueError("Modificação inválida: o quantum não pode ser negativo.")
+    @classmethod
+    def carregar_arquivo(cls, caminho_arquivo: str) -> Tuple["SistemaOperacional", List[str]]:
+        if not os.path.exists(caminho_arquivo):
+            raise FileNotFoundError(f"Arquivo de configuração não encontrado: {caminho_arquivo}")
 
-        self._validar_escalonabilidade_conjunto(self.tarefas, algoritmo, qtde_cpus)
+        try:
+            with open(caminho_arquivo, "r", encoding="utf-8") as f:
+                linhas_brutas = f.readlines()
+        except Exception as e:
+            raise ValueError(f"Não foi possível ler o arquivo de configuração: {e}")
+
+        linhas_uteis = [
+            (idx, limpa)
+            for idx, linha in enumerate(linhas_brutas, start=1)
+            if (limpa := linha.strip().replace(" ", "").replace("\t", "").rstrip(";"))
+        ]
+        if len(linhas_uteis) < 2:
+            raise ValueError(
+                "Erro no arquivo de configuração: informe ao menos a linha do sistema e uma linha de tarefa."
+            )
+
+        num_1, texto_1 = linhas_uteis[0]
+        campos_sis = texto_1.split(";")
+        if len(campos_sis) != 3:
+            raise ValueError(
+                f"Erro na linha {num_1} ('{texto_1}'): esperado 'algoritmo_escalonamento;quantum;qtde_cpus'."
+            )
+        try:
+            quantum, qtde_cpus = int(campos_sis[1]), int(campos_sis[2])
+        except ValueError:
+            raise ValueError(f"Erro na linha {num_1}: quantum e quantidade de CPUs devem ser números inteiros.")
+        try:
+            algoritmo = validar_parametros_sistema(campos_sis[0], quantum, qtde_cpus)
+        except ValueError as e:
+            raise ValueError(f"Erro na linha {num_1}: {e}")
+
+        candidatos: List[Tuple[int, TCB]] = []
+        ids_vistos: Set[str] = set()
+        for num_linha, texto in linhas_uteis[1:]:
+            campos = texto.split(";")
+            if len(campos) < 6:
+                raise ValueError(
+                    f"Erro na linha {num_linha} ('{texto}'): esperado 'id;cor;ingresso;duracao;periodo;prazo[;lista_eventos]'."
+                )
+            try:
+                ingresso, duracao, periodo, prazo = int(campos[2]), int(campos[3]), int(campos[4]), int(campos[5])
+            except ValueError:
+                raise ValueError(
+                    f"Erro na linha {num_linha} ('{texto}'): ingresso, duracao, periodo e prazo devem ser inteiros."
+                )
+            try:
+                tcb = criar_tcb_validado(
+                    ParametrosTarefa(
+                        id_tarefa=campos[0],
+                        cor_hex=campos[1],
+                        instante_ingresso=ingresso,
+                        duracao=duracao,
+                        periodo=periodo,
+                        prazo_relativo=prazo,
+                        lista_eventos=";".join(campos[6:]) if len(campos) >= 7 else "",
+                    )
+                )
+            except ValueError as e:
+                raise ValueError(f"Erro na linha {num_linha}: {e}")
+
+            if tcb.id_tarefa in ids_vistos:
+                raise ValueError(f"Erro na linha {num_linha}: o ID de tarefa '{tcb.id_tarefa}' está duplicado.")
+            ids_vistos.add(tcb.id_tarefa)
+            candidatos.append((num_linha, tcb))
+
+        tcbs_aceitos, avisos = filtrar_tarefas_escalonaveis(candidatos, algoritmo, qtde_cpus)
+        if not tcbs_aceitos:
+            detalhe = f" Motivos: {' | '.join(avisos)}" if avisos else ""
+            raise ValueError(f"Nenhuma tarefa escalonável válida restou após o carregamento do arquivo.{detalhe}")
+
+        return cls(qtde_cpus=qtde_cpus, algoritmo=algoritmo, quantum=quantum, tarefas=tcbs_aceitos), avisos
+
+    @staticmethod
+    def _validar_conjunto(tarefas: List[TCB], algoritmo: str, qtde_cpus: int) -> None:
+        _, avisos = filtrar_tarefas_escalonaveis([(0, t) for t in tarefas], algoritmo, qtde_cpus)
+        if avisos:
+            raise ValueError(f"Configuração não escalonável: {avisos[0]}")
+
+    def executar_tick(self) -> int:
+        return self.kernel.executar_tick()
+
+    def modificar_parametros_sistema(self, algoritmo: str, quantum: int, qtde_cpus: int) -> None:
+        algo = validar_parametros_sistema(algoritmo, quantum, qtde_cpus)
+        self._validar_conjunto(self.tarefas, algo, qtde_cpus)
 
         log_secao(f"CONFIGURAÇÃO DO SISTEMA (TICK {self.tick_atual})")
-        self.kernel.gerenciador_tarefas.limpar_eventos_tick()
-        self.kernel.alterar_algoritmo(algoritmo)
+        self.kernel.gerenciador_tarefas.eventos_tick_atual = []
+        self.kernel.alterar_algoritmo(algo)
         self.quantum_global = quantum
-        self._redimensionar_cpus(qtde_cpus)
+
+        atual_cpus = len(self.hardware.cpus)
+        if qtde_cpus > atual_cpus:
+            self.hardware.cpus.extend(CPU(id_cpu=i + 1) for i in range(atual_cpus, qtde_cpus))
+        elif qtde_cpus < atual_cpus:
+            for cpu_rem in self.hardware.cpus[qtde_cpus:]:
+                if cpu_rem.tcb_atual is not None:
+                    self.kernel.despachante.salvar_contexto(cpu_rem.tcb_atual, cpu_rem)
+            self.hardware.cpus = self.hardware.cpus[:qtde_cpus]
 
         log_core(
             "SistemaOperacional.modificar_parametros_sistema",
-            f"Parâmetros globais atualizados: Escalonador={algoritmo.upper()} | Quantum={quantum} | CPUs={qtde_cpus}.",
+            f"Escalonador={algo.upper()} | Quantum={quantum} | CPUs={qtde_cpus}.",
         )
         self.kernel.reescalonar_estado_atual(self.tick_atual)
 
-    @staticmethod
-    def _validar_escalonabilidade_conjunto(tarefas: List[TCB], algoritmo: str, qtde_cpus: int) -> None:
-        """Verifica se todas as tarefas ativas permanecem escalonáveis após reconfiguração."""
-        acumuladas: List[TCB] = []
-        ordenadas = sorted(tarefas, key=lambda t: 0 if (t.eh_periodica or t.eh_servidor) else 1)
-        for tcb in ordenadas:
-            if tcb.duracao <= 0 or tcb.estado == EstadoTarefa.FINALIZADA:
-                continue
-            motivo = avaliar_admissao_tarefa(acumuladas, tcb, algoritmo, qtde_cpus)
-            if motivo:
-                raise ValueError(f"Configuração não escalonável: {motivo}")
-            acumuladas.append(tcb)
-
-    def _redimensionar_cpus(self, qtde_cpus: int) -> None:
-        atual_cpus = len(self.hardware.cpus)
-        if qtde_cpus > atual_cpus:
-            for i in range(atual_cpus, qtde_cpus):
-                self.hardware.cpus.append(CPU(id_cpu=i + 1))
-        elif qtde_cpus < atual_cpus:
-            for cpu_removida in self.hardware.cpus[qtde_cpus:]:
-                if cpu_removida.tcb_atual is not None:
-                    self.kernel.despachante.salvar_contexto(cpu_removida.tcb_atual, cpu_removida)
-            self.hardware.cpus = self.hardware.cpus[:qtde_cpus]
-
     def adicionar_tarefa(self, params: ParametrosTarefa) -> None:
-        """Adiciona uma nova tarefa ao sistema após validação semântica e teste de escalonabilidade."""
-        id_norm = normalizar_id_tarefa(params.id_tarefa)
-        if any(t.id_tarefa == id_norm for t in self.tarefas):
-            raise ValueError(f"Modificação inválida: já existe uma tarefa com o ID '{id_norm}'.")
+        novo_tcb = criar_tcb_validado(params)
+        if any(t.id_tarefa == novo_tcb.id_tarefa for t in self.tarefas):
+            raise ValueError(f"Modificação inválida: já existe uma tarefa com o ID '{novo_tcb.id_tarefa}'.")
 
-        cor_limpa = params.cor_hex.strip().lstrip("#").upper()
-        eventos_esp = self._validar_atributos_tarefa(params, id_norm, cor_limpa)
-
-        novo_tcb = TCB(
-            id_tarefa=id_norm,
-            cor_hex=cor_limpa,
-            instante_ingresso=params.instante_ingresso,
-            duracao=params.duracao,
-            periodo=params.periodo,
-            prazo_relativo=params.prazo_relativo,
-            lista_eventos=params.lista_eventos.strip(),
-            eventos_esporadicos=eventos_esp,
-            tick_inicio_ciclo_atual=params.instante_ingresso,
-        )
-
-        motivo_bloqueio = avaliar_admissao_tarefa(
-            self.tarefas, novo_tcb, self.nome_algoritmo, self.qtde_cpus
-        )
-        if motivo_bloqueio:
-            raise ValueError(motivo_bloqueio)
+        if motivo := avaliar_admissao_tarefa(self.tarefas, novo_tcb, self.nome_algoritmo, self.qtde_cpus):
+            raise ValueError(motivo)
 
         log_secao(f"ADIÇÃO DE TAREFA (TICK {self.tick_atual})")
-        self.kernel.gerenciador_tarefas.limpar_eventos_tick()
-        self.kernel.gerenciador_tarefas.tcbs.append(novo_tcb)
+        self.kernel.gerenciador_tarefas.eventos_tick_atual = []
+        self.tarefas.append(novo_tcb)
         log_core(
             "SistemaOperacional.adicionar_tarefa",
-            f"Criado TCB de {rotulo_curto_tarefa(id_norm)} no estado NOVA "
-            f"(Ingresso={params.instante_ingresso}, Duração={params.duracao}, "
-            f"Período={params.periodo}, DL_Rel={params.prazo_relativo}).",
+            f"Criado TCB de {rotulo_curto_tarefa(novo_tcb.id_tarefa)} em NOVA "
+            f"(Ing={novo_tcb.instante_ingresso}, Dur={novo_tcb.duracao}, P={novo_tcb.periodo}, DL={novo_tcb.prazo_relativo}).",
         )
         self.kernel.reescalonar_estado_atual(self.tick_atual)
 
     def remover_tarefa(self, id_tarefa: str) -> None:
-        """Remove uma tarefa do sistema liberando eventual CPU alocada e reescalonando o Kernel."""
-        id_norm = normalizar_id_tarefa(id_tarefa)
-        tcb: Optional[TCB] = next((t for t in self.tarefas if t.id_tarefa == id_norm), None)
-        if tcb is None:
-            raise ValueError(f"Tarefa '{id_norm}' não encontrada no sistema.")
+        tcb = self._buscar_tarefa(id_tarefa)
+        demais = [t for t in self.tarefas if t.id_tarefa != tcb.id_tarefa]
+        self._validar_conjunto(demais, self.nome_algoritmo, self.qtde_cpus)
 
-        Demais = [t for t in self.tarefas if t.id_tarefa != id_norm]
-        self._validar_escalonabilidade_conjunto(Demais, self.nome_algoritmo, self.qtde_cpus)
-
-        estado_anterior = tcb.estado
-        cpu_anterior = tcb.id_cpu_alocada
-
-        log_secao(f"REMOÇÃO DE TAREFA {rotulo_curto_tarefa(id_norm)} (TICK {self.tick_atual})")
-        self.kernel.gerenciador_tarefas.limpar_eventos_tick()
+        estado_ant, cpu_ant = tcb.estado, tcb.id_cpu_alocada
+        log_secao(f"REMOÇÃO DE TAREFA {rotulo_curto_tarefa(tcb.id_tarefa)} (TICK {self.tick_atual})")
+        self.kernel.gerenciador_tarefas.eventos_tick_atual = []
         self._liberar_cpu_da_tarefa(tcb)
-        self.kernel.gerenciador_tarefas.tcbs.remove(tcb)
+        self.tarefas.remove(tcb)
 
-        info_cpu = f" | CPU C{cpu_anterior} liberada" if cpu_anterior is not None else ""
+        info_cpu = f" | CPU C{cpu_ant} liberada" if cpu_ant is not None else ""
         log_core(
             "SistemaOperacional.remover_tarefa",
-            f"TCB de {rotulo_curto_tarefa(id_norm)} removido (estado anterior: {estado_anterior.value}{info_cpu}).",
+            f"TCB de {rotulo_curto_tarefa(tcb.id_tarefa)} removido (estado anterior: {estado_ant.value}{info_cpu}).",
         )
         self.kernel.reescalonar_estado_atual(self.tick_atual)
 
     def modificar_tarefa(self, params: ParametrosTarefa) -> None:
-        """Modifica estado ou características de uma tarefa, validando semântica e escalonabilidade."""
-        id_norm = normalizar_id_tarefa(params.id_tarefa)
-        tcb: Optional[TCB] = next((t for t in self.tarefas if t.id_tarefa == id_norm), None)
-        if tcb is None:
-            raise ValueError(f"Tarefa '{id_norm}' não encontrada no sistema.")
-
-        cor_limpa = params.cor_hex.strip().lstrip("#").upper()
-        eventos_esp = self._validar_atributos_tarefa(params, id_norm, cor_limpa)
-
+        tcb = self._buscar_tarefa(params.id_tarefa)
+        candidata = criar_tcb_validado(params)
         novo_estado = self._interpretar_estado(params.novo_estado)
-        self._validar_transicao_estado(tcb, params, novo_estado, len(eventos_esp))
+        self._validar_transicao_estado(tcb, candidata, params.tempo_ja_executado, novo_estado)
 
         if novo_estado != EstadoTarefa.FINALIZADA:
-            candidata = TCB(
-                id_tarefa=id_norm,
-                cor_hex=cor_limpa,
-                instante_ingresso=params.instante_ingresso,
-                duracao=params.duracao,
-                periodo=params.periodo,
-                prazo_relativo=params.prazo_relativo,
-                lista_eventos=params.lista_eventos.strip(),
-                eventos_esporadicos=eventos_esp,
-            )
-            demais = [t for t in self.tarefas if t.id_tarefa != id_norm]
-            self._validar_escalonabilidade_conjunto(demais + [candidata], self.nome_algoritmo, self.qtde_cpus)
+            demais = [t for t in self.tarefas if t.id_tarefa != tcb.id_tarefa]
+            self._validar_conjunto(demais + [candidata], self.nome_algoritmo, self.qtde_cpus)
 
         estado_anterior = tcb.estado
-        log_secao(f"EDIÇÃO MANUAL DE TAREFA {rotulo_curto_tarefa(id_norm)} (TICK {self.tick_atual})")
-        self.kernel.gerenciador_tarefas.limpar_eventos_tick()
-        novo_estado_efetivo = self._aplicar_parametros_no_tcb(tcb, params, cor_limpa, eventos_esp, novo_estado)
+        log_secao(f"EDIÇÃO MANUAL DE TAREFA {rotulo_curto_tarefa(tcb.id_tarefa)} (TICK {self.tick_atual})")
+        self.kernel.gerenciador_tarefas.eventos_tick_atual = []
+        novo_estado_efetivo = self._aplicar_edicao_no_tcb(tcb, candidata, params.tempo_ja_executado, novo_estado)
 
         log_core(
             "SistemaOperacional.modificar_tarefa",
-            f"{rotulo_curto_tarefa(id_norm)} atualizada: Estado={estado_anterior.value}->{novo_estado_efetivo.value} | "
-            f"Exec={tcb.tempo_ja_executado}/{tcb.duracao} | Período={tcb.periodo} | "
-            f"DL_Rel={tcb.prazo_relativo}.",
+            f"{rotulo_curto_tarefa(tcb.id_tarefa)} atualizada: {estado_anterior.value}->{novo_estado_efetivo.value} | "
+            f"Exec={tcb.tempo_ja_executado}/{tcb.duracao} | P={tcb.periodo} | DL={tcb.prazo_relativo}.",
         )
-        self._realocar_cpu_apos_edicao(tcb, estado_anterior, novo_estado_efetivo)
 
-    def _interpretar_estado(self, novo_estado_str: str) -> EstadoTarefa:
+        if (
+            novo_estado_efetivo == EstadoTarefa.EXECUTANDO
+            and (tcb.eh_periodica or tcb.eh_servidor)
+            and estado_anterior != EstadoTarefa.EXECUTANDO
+        ):
+            self._liberar_cpu_da_tarefa(tcb)
+            cpu_alvo = next((c for c in self.hardware.cpus if c.tcb_atual is None), self.hardware.cpus[-1])
+            if cpu_alvo.tcb_atual is not None and cpu_alvo.tcb_atual.id_tarefa != tcb.id_tarefa:
+                self.kernel.despachante.salvar_contexto(cpu_alvo.tcb_atual, cpu_alvo)
+            self.kernel.despachante.restaurar_contexto(tcb, cpu_alvo)
+            return
+
+        if novo_estado_efetivo != EstadoTarefa.EXECUTANDO or not (tcb.eh_periodica or tcb.eh_servidor):
+            self._liberar_cpu_da_tarefa(tcb)
+        tcb.estado = novo_estado_efetivo
+        self.kernel.reescalonar_estado_atual(self.tick_atual)
+
+    def _buscar_tarefa(self, id_tarefa: str) -> TCB:
+        id_norm = normalizar_id_tarefa(id_tarefa)
+        tcb: Optional[TCB] = next((t for t in self.tarefas if t.id_tarefa == id_norm), None)
+        if tcb is None:
+            raise ValueError(f"Tarefa '{id_norm}' não encontrada no sistema.")
+        return tcb
+
+    @staticmethod
+    def _interpretar_estado(novo_estado_str: str) -> EstadoTarefa:
         estado_norm = novo_estado_str.strip().upper()
         if estado_norm.startswith("AGUARDANDO"):
             return EstadoTarefa.AGUARDANDO
@@ -212,138 +248,93 @@ class SistemaOperacional:
         except KeyError:
             raise ValueError(f"Estado '{novo_estado_str}' inválido.")
 
-    def _limite_execucoes_tcb(self, tcb: TCB, params: ParametrosTarefa, total_eventos_esp: int) -> int:
-        if identificar_tipo_servidor(tcb.id_tarefa) is not None:
-            return 10**9
-        if params.periodo == 0:
-            return 1
-        if params.periodo < 0:
-            return max(1, total_eventos_esp)
-        return 10
-
     def _validar_transicao_estado(
         self,
         tcb: TCB,
-        params: ParametrosTarefa,
+        candidata: TCB,
+        tempo_ja_executado: int,
         novo_estado: EstadoTarefa,
-        total_eventos_esp: int,
     ) -> None:
-        if novo_estado != EstadoTarefa.NOVA and self.tick_atual < params.instante_ingresso:
+        if novo_estado != EstadoTarefa.NOVA and self.tick_atual < candidata.instante_ingresso:
             raise ValueError(
-                f"Modificação semanticamente inválida: a Tarefa {tcb.id_tarefa} não pode assumir o estado "
-                f"'{novo_estado.value}' no Tick {self.tick_atual} antes de seu ingresso ({params.instante_ingresso})."
+                f"Modificação inválida: a Tarefa {tcb.id_tarefa} não pode assumir '{novo_estado.value}' "
+                f"no Tick {self.tick_atual} antes do ingresso ({candidata.instante_ingresso})."
+            )
+        if novo_estado == EstadoTarefa.NOVA and (
+            self.tick_atual > candidata.instante_ingresso or tcb.execucoes_completadas > 0
+        ):
+            raise ValueError(f"Modificação inválida: a Tarefa {tcb.id_tarefa} não pode voltar ao estado 'NOVA'.")
+        if novo_estado != EstadoTarefa.FINALIZADA and tcb.execucoes_completadas >= candidata.limite_execucoes:
+            raise ValueError(f"Modificação inválida: a Tarefa {tcb.id_tarefa} já concluiu todas as suas execuções.")
+        if (
+            novo_estado in (EstadoTarefa.PRONTA, EstadoTarefa.EXECUTANDO, EstadoTarefa.SUSPENSA)
+            and not tcb.eh_servidor
+            and tempo_ja_executado >= candidata.duracao
+        ):
+            raise ValueError(
+                f"Modificação inválida: a Execução Atual ({tempo_ja_executado}) deve ser menor que a Duração ({candidata.duracao})."
             )
 
-        if novo_estado == EstadoTarefa.NOVA:
-            if self.tick_atual > params.instante_ingresso or tcb.execucoes_completadas > 0:
-                raise ValueError(
-                    f"Modificação semanticamente inválida: a Tarefa {tcb.id_tarefa} não pode voltar ao estado 'NOVA'."
-                )
-
-        limite = self._limite_execucoes_tcb(tcb, params, total_eventos_esp)
-        if novo_estado != EstadoTarefa.FINALIZADA and tcb.execucoes_completadas >= limite:
-            raise ValueError(
-                f"Modificação semanticamente inválida: a Tarefa {tcb.id_tarefa} já concluiu todas as suas execuções."
-            )
-
-        if novo_estado in (EstadoTarefa.PRONTA, EstadoTarefa.EXECUTANDO, EstadoTarefa.SUSPENSA):
-            if not tcb.eh_servidor and params.tempo_ja_executado >= params.duracao:
-                raise ValueError(
-                    f"Modificação semanticamente inválida: a Execução Atual ({params.tempo_ja_executado}) "
-                    f"deve ser menor que a Duração ({params.duracao})."
-                )
-
-    def _aplicar_parametros_no_tcb(
+    def _aplicar_edicao_no_tcb(
         self,
         tcb: TCB,
-        params: ParametrosTarefa,
-        cor_limpa: str,
-        eventos_esp: tuple[int, ...],
+        candidata: TCB,
+        tempo_ja_executado: int,
         novo_estado: EstadoTarefa,
     ) -> EstadoTarefa:
-        tcb.cor_hex = cor_limpa
-        tcb.instante_ingresso = params.instante_ingresso
-        tcb.duracao = params.duracao
-        tcb.periodo = params.periodo
-        tcb.prazo_relativo = params.prazo_relativo
-        tcb.lista_eventos = params.lista_eventos.strip()
-        tcb.eventos_esporadicos = eventos_esp
+        tcb.cor_hex = candidata.cor_hex
+        tcb.instante_ingresso = candidata.instante_ingresso
+        tcb.duracao = candidata.duracao
+        tcb.periodo = candidata.periodo
+        tcb.prazo_relativo = candidata.prazo_relativo
+        tcb.lista_eventos = candidata.lista_eventos
+        tcb.eventos_esporadicos = candidata.eventos_esporadicos
         if tcb.eh_servidor:
-            tcb.capacidade_restante = max(0, params.duracao - params.tempo_ja_executado)
+            tcb.capacidade_restante = max(0, candidata.duracao - tempo_ja_executado)
 
         if novo_estado == EstadoTarefa.NOVA:
             tcb.tempo_ja_executado = 0
-            tcb.tick_inicio_ciclo_atual = params.instante_ingresso
+            tcb.tick_inicio_ciclo_atual = candidata.instante_ingresso
             tcb.prazo_absoluto_atual = 0
             tcb.sofreu_atraso = False
             return EstadoTarefa.NOVA
 
         if novo_estado == EstadoTarefa.FINALIZADA:
-            tcb.tempo_ja_executado = params.duracao
+            tcb.tempo_ja_executado = candidata.duracao
             if not tcb.eh_servidor:
-                tcb.execucoes_completadas = self._limite_execucoes_tcb(tcb, params, len(eventos_esp))
+                tcb.execucoes_completadas = tcb.limite_execucoes
             tcb.sofreu_atraso = False
             return EstadoTarefa.FINALIZADA
 
         if novo_estado == EstadoTarefa.AGUARDANDO:
-            return self._configurar_estado_aguardando(tcb, params, len(eventos_esp))
+            tcb.sofreu_atraso = False
+            if tcb.estado != EstadoTarefa.AGUARDANDO:
+                tcb.execucoes_completadas = min(tcb.limite_execucoes, tcb.execucoes_completadas + 1)
+                tcb.tempo_ja_executado = candidata.duracao
+                if tcb.eh_servidor:
+                    tcb.capacidade_restante = 0
+                elif tcb.execucoes_completadas >= tcb.limite_execucoes:
+                    return EstadoTarefa.FINALIZADA
+                if candidata.periodo > 0 and tcb.tick_inicio_ciclo_atual + candidata.periodo <= self.tick_atual:
+                    tcb.tick_inicio_ciclo_atual = self.tick_atual
+            else:
+                tcb.tempo_ja_executado = min(tempo_ja_executado, candidata.duracao)
+            return EstadoTarefa.AGUARDANDO
 
         if tcb.estado in (EstadoTarefa.NOVA, EstadoTarefa.AGUARDANDO, EstadoTarefa.FINALIZADA):
             tcb.tick_inicio_ciclo_atual = self.tick_atual
 
-        tcb.tempo_ja_executado = params.tempo_ja_executado
+        tcb.tempo_ja_executado = tempo_ja_executado
         tcb.prazo_absoluto_atual = (
-            tcb.tick_inicio_ciclo_atual + params.prazo_relativo if params.prazo_relativo > 0 else 0
+            tcb.tick_inicio_ciclo_atual + candidata.prazo_relativo if candidata.prazo_relativo > 0 else 0
         )
         tcb.sofreu_atraso = (
             not tcb.eh_servidor
-            and params.prazo_relativo > 0
+            and candidata.prazo_relativo > 0
             and self.tick_atual >= tcb.prazo_absoluto_atual
             and tcb.tempo_ja_executado < tcb.duracao
         )
         return novo_estado
-
-    def _configurar_estado_aguardando(
-        self, tcb: TCB, params: ParametrosTarefa, total_eventos_esp: int
-    ) -> EstadoTarefa:
-        limite = self._limite_execucoes_tcb(tcb, params, total_eventos_esp)
-        if tcb.estado != EstadoTarefa.AGUARDANDO:
-            tcb.execucoes_completadas = min(limite, tcb.execucoes_completadas + 1)
-            tcb.tempo_ja_executado = params.duracao
-            tcb.sofreu_atraso = False
-            if tcb.eh_servidor:
-                tcb.capacidade_restante = 0
-            if not tcb.eh_servidor and tcb.execucoes_completadas >= limite:
-                return EstadoTarefa.FINALIZADA
-            if params.periodo > 0 and tcb.tick_inicio_ciclo_atual + params.periodo <= self.tick_atual:
-                tcb.tick_inicio_ciclo_atual = self.tick_atual
-        else:
-            tcb.tempo_ja_executado = min(params.tempo_ja_executado, params.duracao)
-            tcb.sofreu_atraso = False
-        return EstadoTarefa.AGUARDANDO
-
-    def _realocar_cpu_apos_edicao(
-        self,
-        tcb: TCB,
-        estado_anterior: EstadoTarefa,
-        novo_estado: EstadoTarefa,
-    ) -> None:
-        if novo_estado != EstadoTarefa.EXECUTANDO or not (tcb.eh_periodica or tcb.eh_servidor):
-            self._liberar_cpu_da_tarefa(tcb)
-            tcb.estado = novo_estado
-            self.kernel.reescalonar_estado_atual(self.tick_atual)
-            return
-
-        if estado_anterior == EstadoTarefa.EXECUTANDO:
-            tcb.estado = EstadoTarefa.EXECUTANDO
-            self.kernel.reescalonar_estado_atual(self.tick_atual)
-            return
-
-        self._liberar_cpu_da_tarefa(tcb)
-        cpu_alvo = next((c for c in self.hardware.cpus if c.tcb_atual is None), self.hardware.cpus[-1])
-        if cpu_alvo.tcb_atual is not None and cpu_alvo.tcb_atual.id_tarefa != tcb.id_tarefa:
-            self.kernel.despachante.salvar_contexto(cpu_alvo.tcb_atual, cpu_alvo)
-        self.kernel.despachante.restaurar_contexto(tcb, cpu_alvo)
 
     def _liberar_cpu_da_tarefa(self, tcb: TCB) -> None:
         for cpu in self.hardware.cpus:
@@ -351,37 +342,6 @@ class SistemaOperacional:
                 cpu.liberar()
         tcb.id_cpu_alocada = None
         tcb.id_tarefa_servida = None
-
-    def _validar_atributos_tarefa(
-        self, params: ParametrosTarefa, id_norm: str, cor_limpa: str
-    ) -> tuple[int, ...]:
-        if not self.PADRAO_COR_HEX.match(cor_limpa):
-            raise ValueError(
-                f"Cor hexadecimal '{cor_limpa}' inválida. Informe 6 dígitos hexadecimais (ex: F0E0D0)."
-            )
-        if params.instante_ingresso < 0:
-            raise ValueError("Modificação inválida: o instante de ingresso não pode ser negativo.")
-        if params.duracao <= 0:
-            raise ValueError("Modificação inválida: a duração da tarefa deve ser maior que zero.")
-
-        tipo_srv = identificar_tipo_servidor(id_norm)
-        if tipo_srv is not None and params.periodo <= 0:
-            raise ValueError(
-                f"Modificação inválida: o servidor '{id_norm}' ({tipo_srv}) deve ter período maior que zero."
-            )
-
-        if params.periodo != 0 and params.prazo_relativo <= 0:
-            raise ValueError("Modificação inválida: o prazo (deadline) deve ser maior que zero.")
-        if params.periodo == 0 and params.prazo_relativo < 0:
-            raise ValueError("Modificação inválida: o prazo de uma tarefa aperiódica não pode ser negativo.")
-
-        if params.tempo_ja_executado < 0 or params.tempo_ja_executado > params.duracao:
-            raise ValueError(
-                f"Modificação inválida: o tempo já executado ({params.tempo_ja_executado}) "
-                f"deve estar entre 0 e a duração ({params.duracao})."
-            )
-
-        return interpretar_lista_eventos(params.lista_eventos, params.periodo, id_norm)
 
     @property
     def tick_atual(self) -> int:

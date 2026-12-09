@@ -38,26 +38,22 @@ O projeto implementa os requisitos dos **Projetos A e B** especificados pelo **P
 simulador-sistema-operacional-multitarefa/
 ├── src/
 │   ├── principal.py                        # Ponto de entrada da aplicação
-│   ├── core/                               # Subsistema de S.O. e Hardware (Maziero)
-│   │   ├── hardware/
-│   │   │   ├── cpu.py                      # Unidade de processamento e contagem de ociosidade
-│   │   │   └── hardware.py                 # Hardware físico (CPUs + Relógio + Geração de IRQ de Tick)
+│   ├── core/                               # Núcleo do Sistema Operacional e Hardware
+│   │   ├── hardware.py                     # Processadores (CPU) e relógio físico (Hardware)
+│   │   ├── logger.py                       # Geração do arquivo de log (log_so.txt)
 │   │   ├── processos/
-│   │   │   └── estado_tarefa.py            # Enum EstadoTarefa (NOVA, PRONTA, EXECUTANDO, SUSPENSA, AGUARDANDO, FINALIZADA)
+│   │   │   └── estado_tarefa.py            # Enum EstadoTarefa
 │   │   ├── kernel/
-│   │   │   ├── tcb.py                      # @dataclass TCB unificada (Req. 1.3) e ParametrosTarefa
+│   │   │   ├── tcb.py                      # @dataclass TCB, ParametrosTarefa e validações
+│   │   │   ├── escalonabilidade.py         # Testes de admissão e escalonabilidade (RM/EDF/Servidores)
 │   │   │   ├── escalonador.py              # Políticas RM e EDF + 5 regras de desempate e sorteio
-│   │   │   ├── gerenciador_tarefas.py      # Ciclo de vida, períodos, durações e deadlines
-│   │   │   ├── despachante.py              # Mecanismo de troca de contexto nas CPUs
-│   │   │   └── kernel.py                   # Núcleo Monolítico (tratador da IRQ do relógio)
-│   │   └── sistema_operacional.py          # Fachada principal e validação semântica de edições
-│   ├── simulador/                          # Motor de Simulação e Time-Travel
-│   │   ├── leitor_configuracao.py          # Parser e validador tolerante de arquivos .txt
-│   │   ├── gerenciador_historico.py        # Pilhas de snapshots (Padrão Memento)
-│   │   └── simulador.py                    # Orquestrador temporal e de edições em tempo real
-│   ├── controlador/                        # Camada Presenter / Controller (MVP)
-│   │   ├── dtos.py                         # Contratos @dataclass(frozen=True) fortemente tipados
-│   │   └── controlador_app.py              # Conversão do domínio em DTOs para a GUI
+│   │   │   ├── gerenciador_tarefas.py      # Ciclo de vida de tarefas e servidores (BS/PS/DS/SS)
+│   │   │   ├── despachante.py              # Troca de contexto e alocação nas CPUs
+│   │   │   └── kernel.py                   # Orquestrador do núcleo por tick
+│   │   └── sistema_operacional.py          # Fachada principal, leitura de .txt e edições em tempo real
+│   ├── controlador/                        # Camada Presenter / Controller (MVP + Time-Travel)
+│   │   ├── dtos.py                         # Contratos @dataclass(frozen=True) consumidos pela GUI
+│   │   └── controlador_app.py              # Controle da simulação, histórico e conversão para DTOs
 │   └── gui/                                # Camada Visual 100% Dummy (Passive View)
 │       ├── janela_app.py                   # Orquestrador da janela principal e barra de TCBs
 │       ├── modais_edicao.py                # Diálogos modais de configuração do sistema e tarefas
