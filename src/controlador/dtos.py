@@ -1,3 +1,4 @@
+# Objetos de transferência imutáveis (DTOs) entre ControladorApp e camada GUI (Passive View).
 from dataclasses import dataclass, field
 from typing import List, Optional
 from core.kernel.tcb import EventoTarefaTick, ParametrosTarefa
@@ -17,6 +18,7 @@ class DadosCabecalhoDTO:
     quantum_atual: int
     qtde_cpus_atual: int
     proximo_id_sugerido: str
+    proxima_cor_sugerida: str = "2ECC71"
 
 
 @dataclass(frozen=True)

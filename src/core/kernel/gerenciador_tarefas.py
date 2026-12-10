@@ -1,3 +1,4 @@
+# Ciclo de vida de tarefas periódicas, aperiódicas, esporádicas e servidores BS/PS/DS/SS.
 from typing import Dict, List, Optional
 from core.hardware import CPU
 from core.kernel.escalonador import Escalonador
@@ -26,7 +27,7 @@ class GerenciadorTarefas:
             return len(t.eventos_esporadicos) > 0
         return True
 
-    def _ativar_no_ciclo(self, t: TCB, inicio_ciclo: int, tick_evento: int) -> None:
+    def ativar_no_ciclo(self, t: TCB, inicio_ciclo: int, tick_evento: int) -> None:
         t.estado = EstadoTarefa.PRONTA
         t.tempo_ja_executado = 0
         t.tick_inicio_ciclo_atual = inicio_ciclo
@@ -40,6 +41,7 @@ class GerenciadorTarefas:
         t.execucoes_completadas += 1
         t.id_cpu_alocada = None
         t.sofreu_atraso = False
+        t.forcar_execucao_tick = False
         if t.tipo_servidor == "SS":
             t.inicio_ativo_ss = None
         t.estado = EstadoTarefa.FINALIZADA if t.execucoes_completadas >= t.limite_execucoes else EstadoTarefa.AGUARDANDO
@@ -73,27 +75,27 @@ class GerenciadorTarefas:
                 tick_oc = t.instante_ingresso + t.eventos_esporadicos[t.indice_evento_atual]
                 if tick_inicio >= tick_oc:
                     t.indice_evento_atual += 1
-                    self._ativar_no_ciclo(t, tick_oc, tick_inicio)
+                    self.ativar_no_ciclo(t, tick_oc, tick_inicio)
                     return f"{rotulo} (esporádica {t.indice_evento_atual}/{len(t.eventos_esporadicos)}) pronta"
             return None
 
         if t.eh_aperiodica:
             if t.estado == EstadoTarefa.NOVA and tick_inicio >= t.instante_ingresso:
-                self._ativar_no_ciclo(t, t.instante_ingresso, tick_inicio)
+                self.ativar_no_ciclo(t, t.instante_ingresso, tick_inicio)
                 return f"{rotulo} (aperiódica) pronta"
             return None
 
         if t.estado in (EstadoTarefa.NOVA, EstadoTarefa.AGUARDANDO):
             proximo_inicio = t.obter_proximo_inicio()
             if tick_inicio >= proximo_inicio:
-                self._ativar_no_ciclo(t, proximo_inicio, tick_inicio)
+                self.ativar_no_ciclo(t, proximo_inicio, tick_inicio)
                 return f"{rotulo} ativa (Ciclo {t.execucoes_completadas + 1}/{t.limite_execucoes})"
         return None
 
     def _preparar_servidor(self, srv: TCB, tick_inicio: int) -> Optional[str]:
         if srv.estado == EstadoTarefa.NOVA:
             if tick_inicio >= srv.instante_ingresso:
-                self._ativar_no_ciclo(srv, srv.instante_ingresso, tick_inicio)
+                self.ativar_no_ciclo(srv, srv.instante_ingresso, tick_inicio)
                 return f"Servidor {srv.id_tarefa} ({srv.tipo_servidor}) ativo (Cap={srv.capacidade_restante})"
             return None
 
@@ -103,7 +105,7 @@ class GerenciadorTarefas:
         if srv.tipo_servidor in ("PS", "DS"):
             if tick_inicio >= srv.tick_inicio_ciclo_atual + srv.periodo:
                 passos = (tick_inicio - srv.tick_inicio_ciclo_atual) // srv.periodo
-                self._ativar_no_ciclo(srv, srv.tick_inicio_ciclo_atual + passos * srv.periodo, tick_inicio)
+                self.ativar_no_ciclo(srv, srv.tick_inicio_ciclo_atual + passos * srv.periodo, tick_inicio)
                 return f"Servidor {srv.id_tarefa} recarregado (Cap={srv.capacidade_restante})"
             return None
 
@@ -114,7 +116,7 @@ class GerenciadorTarefas:
         ganho = sum(qtd for _, qtd in vencidas)
         srv.capacidade_restante = min(srv.duracao, srv.capacidade_restante + ganho)
         srv.tempo_ja_executado = srv.duracao - srv.capacidade_restante
-        if srv.estado == EstadoTarefa.AGUARDANDO and srv.capacidade_restante > 0:
+        if srv.capacidade_restante > 0 and (srv.estado == EstadoTarefa.AGUARDANDO or srv.inicio_ativo_ss is None):
             srv.estado = EstadoTarefa.PRONTA
             srv.tick_inicio_ciclo_atual = tick_inicio
             srv.prazo_absoluto_atual = tick_inicio + srv.prazo_relativo
@@ -134,12 +136,24 @@ class GerenciadorTarefas:
             return f"ALERTA: {rotulo_curto_tarefa(t.id_tarefa)} perdeu DeadLine em t={tick_ref}"
         return None
 
+    def _atualizar_prazos_ss_ociosos(self, escalonador: Escalonador, tick_inicio: int, ha_clientes: bool) -> None:
+        """Dynamic Sporadic Server: ao sair de ociosidade no EDF (ou após prazo vencido), desloca o deadline para t + D_SS."""
+        for srv in self.tcbs:
+            if srv.tipo_servidor != "SS" or srv.estado not in (EstadoTarefa.PRONTA, EstadoTarefa.EXECUTANDO):
+                continue
+            if srv.capacidade_restante <= 0 or srv.inicio_ativo_ss is not None:
+                continue
+            if (escalonador.algoritmo == "edf" and ha_clientes) or tick_inicio >= srv.prazo_absoluto_atual:
+                srv.tick_inicio_ciclo_atual = tick_inicio
+                srv.prazo_absoluto_atual = tick_inicio + srv.prazo_relativo
+
     def montar_fila_cpu(
         self,
         escalonador: Escalonador,
         tick_inicio: int,
         qtde_cpus: int,
         ids_nas_cpus_antes: List[str],
+        preservar_ps: bool = False,
     ) -> List[TCB]:
         for t in self.tcbs:
             if t.eh_servidor:
@@ -147,12 +161,17 @@ class GerenciadorTarefas:
 
         clientes_aptos = self._clientes_aptos()
         ids_clientes_exec = [t.id_tarefa for t in clientes_aptos if t.estado == EstadoTarefa.EXECUTANDO]
-        fila_clientes = (
-            list(escalonador.eleger(clientes_aptos, tick_inicio, ids_clientes_exec, registrar_log=False))
+        clientes_ordenados = (
+            escalonador.eleger(clientes_aptos, tick_inicio, ids_clientes_exec, registrar_log=False)
             if clientes_aptos
             else []
         )
-        candidatos = escalonador.eleger(self._candidatos_cpu(), tick_inicio, ids_nas_cpus_antes)
+        fila_clientes = list(clientes_ordenados)
+
+        self._atualizar_prazos_ss_ociosos(escalonador, tick_inicio, bool(fila_clientes))
+        candidatos = escalonador.eleger(
+            self._candidatos_cpu(), tick_inicio, ids_nas_cpus_antes, registrar_log=False
+        )
 
         fila_efetiva: List[TCB] = []
         vagas = 0
@@ -165,15 +184,24 @@ class GerenciadorTarefas:
                     cand.id_tarefa_servida = fila_clientes.pop(0).id_tarefa
                     fila_efetiva.append(cand)
                     vagas += 1
+                elif preservar_ps:
+                    cand.id_cpu_alocada = None
+                    if cand.estado == EstadoTarefa.EXECUTANDO:
+                        cand.estado = EstadoTarefa.PRONTA
                 else:
                     self._suspender_servidor_sem_carga(cand)
             else:
-                # Servidor preemptado por tarefas/servidores de prioridade maior: preserva capacidade (mesmo PS)
                 cand.id_cpu_alocada = None
                 if cand.estado == EstadoTarefa.EXECUTANDO:
                     cand.estado = EstadoTarefa.PRONTA
                 if fila_clientes:
                     fila_efetiva.append(cand)
+
+        # Marca sorteio apenas sobre os candidatos efetivos que disputaram as CPUs e servidores ativos
+        escalonador.marcar_sorteio_efetivo(fila_efetiva, ids_nas_cpus_antes, vagas=qtde_cpus)
+        escalonador.registrar_log_eleicao(fila_efetiva, ids_nas_cpus_antes)
+        servidores_eleitos = sum(1 for t in fila_efetiva[:qtde_cpus] if t.eh_servidor)
+        escalonador.marcar_sorteio_efetivo(clientes_ordenados, ids_clientes_exec, vagas=servidores_eleitos)
         return fila_efetiva
 
     @staticmethod
@@ -236,6 +264,7 @@ class GerenciadorTarefas:
                 t.estado_ultimo_intervalo = t.estado
                 t.cpu_ultimo_intervalo = t.id_cpu_alocada if t.estado == EstadoTarefa.EXECUTANDO else None
             t.atraso_ultimo_intervalo = t.sofreu_atraso
+            t.forcar_execucao_tick = False
 
         eventos_fim: List[str] = []
         for cpu in cpus:

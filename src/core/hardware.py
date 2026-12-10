@@ -1,3 +1,4 @@
+# Abstração do hardware físico: processadores simétricos (CPU 1..N) e relógio global por ticks.
 from __future__ import annotations
 from dataclasses import dataclass
 from typing import List, Optional, Tuple, TYPE_CHECKING

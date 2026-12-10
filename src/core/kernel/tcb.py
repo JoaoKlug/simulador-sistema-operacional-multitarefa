@@ -1,3 +1,4 @@
+# Bloco único de controle de tarefa (Req. A 1.3) e validações de parâmetros temporais.
 import re
 from dataclasses import dataclass, field
 from typing import List, Optional, Tuple
@@ -132,6 +133,7 @@ class TCB:
     execucoes_completadas: int = 0
     sofreu_atraso: bool = False
     sorteada_no_tick: bool = False
+    forcar_execucao_tick: bool = False
 
     eventos_esporadicos: Tuple[int, ...] = ()
     indice_evento_atual: int = 0

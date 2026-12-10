@@ -1,3 +1,4 @@
+# Estados do ciclo de vida de uma tarefa ou servidor no núcleo.
 from enum import Enum
 
 

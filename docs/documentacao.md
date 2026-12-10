@@ -41,8 +41,8 @@ De acordo com a especificação oficial (`docs/referencias/requisitos_funcionais
 #### 2.2.2. Modos de Execução e *Time-Travel* (Requisito 1.5)
 O simulador oferece dois modos de operação:
 1. **Execução Passo-a-Passo — Modo *Debugger* (Req. 1.5.1 e 1.5.2):**
-   * Permite examinar o estado atual e as métricas correntes do sistema operacional e de cada tarefa individualmente na **barra horizontal de TCBs abaixo do Gráfico de Gantt**, além de acompanhar na sidebar direita **"Logs"** as funções internas executadas pelo núcleo.
-   * Permite ao usuário **avançar e retroceder** a simulação livremente (*Time-Travel*). O histórico do estado do sistema a cada passo é preservado em memória (`GerenciadorHistorico`), refletindo diretamente no relógio global.
+   * Permite examinar o estado atual e as métricas correntes do sistema operacional e de cada tarefa individualmente na **barra horizontal de TCBs abaixo do Gráfico de Gantt**, além de inspecionar em `log_so.txt` as decisões internas executadas pelo núcleo.
+   * Permite ao usuário **avançar e retroceder** a simulação livremente (*Time-Travel*). O histórico integral de snapshots do sistema a cada passo é preservado em memória (`ControladorApp.historico`), refletindo diretamente no relógio global.
    * Permite modificar manualmente o estado atual (`NOVA`, `PRONTA`, `EXECUTANDO`, `SUSPENSA`, `AGUARDANDO`, `FINALIZADA`) ou as características de qualquer tarefa em qualquer passo da simulação através do botão de edição no cartão do TCB.
 2. **Execução Completa sem Intervenção Humana (Req. 1.5.3):**
    * Executa a simulação integralmente de forma direta e apresenta o resultado final após o término das 10 execuções de todas as tarefas periódicas.
@@ -69,11 +69,11 @@ O simulador oferece dois modos de operação:
   algoritmo_escalonamento;quantum;qtde_cpus
   id;cor;ingresso;duracao;periodo;prazo;lista_eventos
   ```
-  * Tratamento *case-insensitive*, `;` opcional no final da linha, espaços e linhas em branco ignorados, carregamento livre de qualquer diretório/disco/pendrive (`LeitorConfiguracao`).
+  * Tratamento *case-insensitive*, `;` opcional no final da linha, espaços e linhas em branco ignorados, carregamento livre de qualquer diretório/disco/pendrive (`SistemaOperacional.carregar_arquivo`).
 
 #### 2.2.5. Algoritmos de Escalonamento e Critérios de Desempate (Requisitos 4.1 a 4.4)
 * **Políticas Obrigatórias (Req. 4.1):** **RM (*Rate Monotonic*)** e **EDF (*Earliest Deadline First*)** preemptivos.
-* **Extensibilidade (Req. 4.2):** Fábrica `criar_escalonador` e contrato base em `src/core/kernel/escalonador.py`.
+* **Extensibilidade (Req. 4.2):** Política parametrizada em `src/core/kernel/escalonador.py`.
 * **Ordem Estrita de Desempate (Req. 4.3):**
   1. Tarefa executando imediatamente antes (evita troca de contexto para a própria tarefa).
   2. Menor prazo absoluto (*deadline*).
@@ -86,18 +86,16 @@ O simulador oferece dois modos de operação:
 
 ## 3. Requisitos Técnicos e Arquitetura Implementada
 
-A arquitetura organiza o sistema em **4 camadas coesas e desacopladas** (`gui`, `controlador`, `simulador` e `core`), com baixa complexidade ciclomática e comunicação baseada em objetos de valor imutáveis (`@dataclass(frozen=True)`):
+A arquitetura organiza o sistema em **3 camadas coesas e desacopladas** (`gui`, `controlador` e `core`), com baixa complexidade ciclomática e comunicação baseada em objetos de valor imutáveis (`@dataclass(frozen=True)`):
 
 ```mermaid
 flowchart TB
     subgraph CAMADA_GUI ["1. Camada Visual (src/gui/) — 100% Passive View / Dummy"]
         direction LR
         JA["JanelaApp<br/>(Orquestrador Visual e Barra TCB)"]
-        PL["PainelLogs<br/>(Sidebar Retrátil 'Logs')"]
         MC["ModaisConfiguracao<br/>(Diálogos de Sistema e Tarefas)"]
         DG["DesenhistaGantt<br/>(Canvas Tkinter e Pillow PNG)"]
-        UG["utilitarios_gui<br/>(FabricaIcones e GerenciadorTooltip)"]
-        JA --> PL
+        UG["utilitarios_gui<br/>(criar_icone e GerenciadorTooltip)"]
         JA --> MC
         JA --> DG
         JA --> UG
@@ -105,51 +103,42 @@ flowchart TB
 
     subgraph CAMADA_CTRL ["2. Camada de Apresentação (src/controlador/)"]
         direction LR
-        CA["ControladorApp<br/>(Presenter MVP)"]
-        DTOS["DTOs Imutáveis (dtos.py)<br/>DadosCabecalhoDTO | CardTCBDTO<br/>DadosGanttDTO | LogsDidaticosDTO<br/>DadosEdicaoTarefaDTO"]
+        CA["ControladorApp<br/>(Presenter MVP + Time-Travel)"]
+        DTOS["DTOs Imutáveis (dtos.py)<br/>DadosCabecalhoDTO | CardTCBDTO<br/>DadosGanttDTO | SegmentoGanttDTO"]
         CA <--> DTOS
     end
 
-    subgraph CAMADA_SIM ["3. Camada de Simulação (src/simulador/)"]
-        direction LR
-        SIM["Simulador<br/>(Motor de Execução e Time-Travel)"]
-        LC["LeitorConfiguracao<br/>(Parser e Validador .txt)"]
-        GH["GerenciadorHistorico<br/>(Padrão Memento: Passado/Futuro)"]
-        SIM --> LC
-        SIM --> GH
-    end
+    subgraph CAMADA_CORE ["3. Subsistema de S.O. e Hardware (src/core/) — Modelo Maziero"]
+        SO["SistemaOperacional<br/>(Fachada, Parser .txt e Validador Semântico)"]
 
-    subgraph CAMADA_CORE ["4. Subsistema de S.O. e Hardware (src/core/) — Modelo Maziero"]
-        SO["SistemaOperacional<br/>(Fachada e Validador Semântico)"]
-
-        subgraph SUB_HW ["Hardware Físico (src/core/hardware/)"]
-            HW["Hardware<br/>(Temporizador + IVT + Gerador de IRQ 0)"]
-            CPU["CPU (1..N)<br/>(executar_ciclo e registrar_ociosidade)"]
+        subgraph SUB_HW ["Hardware Físico (src/core/hardware.py)"]
+            HW["Hardware<br/>(Relógio Global por Ticks)"]
+            CPU["CPU (1..N)<br/>(executar_ciclo e tempo_desligado)"]
             HW --> CPU
         end
 
         subgraph SUB_KERNEL ["Núcleo Monolítico (src/core/kernel/ e processos/)"]
-            KRN["Kernel<br/>(ISR: tratar_interrupcao_relogio)"]
+            KRN["Kernel<br/>(executar_tick e reescalonar_estado_atual)"]
             GT["GerenciadorTarefas<br/>(preparar_inicio_intervalo / concluir_intervalo_tick)"]
             ESC["Escalonador (RM / EDF)<br/>(eleger + 5 Regras de Desempate)"]
+            ESL["escalonabilidade.py<br/>(Admissão RM / EDF / Servidores)"]
             DSP["Despachante<br/>(despachar / salvar_contexto / restaurar_contexto)"]
             TCB["TCB + ParametrosTarefa + EstadoTarefa"]
             KRN --> GT
             KRN --> ESC
             KRN --> DSP
+            SO --> ESL
             GT --> TCB
         end
 
         SO --> HW
         SO --> KRN
-        HW ==>|"IRQ 0 (gerar_interrupcao_tick)"| KRN
         DSP -->|"Aloca / Libera"| CPU
         GT -->|"Aciona executar_ciclo()"| CPU
     end
 
     CAMADA_GUI <==>|"Comandos e DTOs"| CAMADA_CTRL
-    CA ==>|"Orquestra"| SIM
-    SIM ==>|"Inspeciona / Modifica / Avança Tick"| SO
+    CA ==>|"Inspeciona / Modifica / Avança Tick"| SO
 ```
 
 ---
@@ -158,28 +147,27 @@ flowchart TB
 
 | Conceito no Livro (Maziero) | Referência no Livro | Módulo Implementado (`src/core/`) | Papel Arquitetural no Simulador |
 | :--- | :--- | :--- | :--- |
-| **Estrutura Geral do Sistema Computacional** | Cap. 2, Seção 2.1, Fig. 2.1 | `SistemaOperacional` (`src/core/sistema_operacional.py`) | Fachada que integra o Hardware físico e o Núcleo Monolítico (`Kernel`), expondo operações seguras de inspeção e edição validada via `ParametrosTarefa`. |
-| **Temporizador (Timer), IVT e Interrupção de Hardware (IRQ)** | Cap. 2, Seções 2.2.2 e 2.2.4; Cap. 4, Fig. 4.6 | `Hardware` (`src/core/hardware/hardware.py`) e `CPU` (`src/core/hardware/cpu.py`) | O `Hardware` registra o tratador do `Kernel` na Tabela de Interrupções (`registrar_tratador_interrupcao`), pulsa o relógio (`gerar_interrupcao_tick`) interrompendo o `Kernel` e executa os ciclos de instrução em cada `CPU` (`executar_ciclo`). |
-| **Arquitetura de Núcleo Monolítico** | Cap. 3, Seção 3.1, Fig. 3.1 | `Kernel` (`src/core/kernel/kernel.py`) | Recebe a interrupção de relógio do `Hardware` (`tratar_interrupcao_relogio`) e coordena em espaço privilegiado a gerência de tarefas, o escalonador e o despachante. |
-| **Diagrama de Estados e Ciclo de Vida de Tarefas** | Cap. 4, Seções 4.2 e 4.4 (Fig. 4.7) | `EstadoTarefa` (`src/core/processos/estado_tarefa.py`) e `GerenciadorTarefas` (`src/core/kernel/gerenciador_tarefas.py`) | Modela os 5 estados (`NOVA`, `PRONTA`, `EXECUTANDO`, `SUSPENSA`, `FINALIZADA`), controlando ingressos, términos, reativações periódicas e *deadlines*. |
+| **Estrutura Geral do Sistema Computacional** | Cap. 2, Seção 2.1, Fig. 2.1 | `SistemaOperacional` (`src/core/sistema_operacional.py`) | Fachada que integra o Hardware físico e o Núcleo Monolítico (`Kernel`), expondo leitura de `.txt`, admissão e edição validada via `ParametrosTarefa`. |
+| **Temporizador (Timer) e Processadores Simétricos** | Cap. 2, Seções 2.2.2 e 2.2.4; Cap. 4, Fig. 4.6 | `Hardware` e `CPU` (`src/core/hardware.py`) | O `Hardware` mantém o relógio global (`avancar_relogio`) e agrega as instâncias de `CPU` que executam ciclos (`executar_ciclo`) e contabilizam ociosidade (`tempo_desligado`). |
+| **Arquitetura de Núcleo Monolítico** | Cap. 3, Seção 3.1, Fig. 3.1 | `Kernel` (`src/core/kernel/kernel.py`) | Executa o pulso discreto de relógio (`executar_tick`) coordenando a gerência de tarefas, o escalonador e o despachante. |
+| **Diagrama de Estados e Ciclo de Vida de Tarefas** | Cap. 4, Seções 4.2 e 4.4 (Fig. 4.7) | `EstadoTarefa` (`src/core/processos/estado_tarefa.py`) e `GerenciadorTarefas` (`src/core/kernel/gerenciador_tarefas.py`) | Modela os 6 estados (`NOVA`, `PRONTA`, `EXECUTANDO`, `SUSPENSA`, `AGUARDANDO`, `FINALIZADA`), controlando ingressos, períodos, servidores (`BS/PS/DS/SS`), términos e *deadlines*. |
 | **Descritor Único de Contexto — TCB (*Task Control Block*)** | Cap. 5, Seção 5.1 (e Req. 1.3) | `TCB` e `ParametrosTarefa` (`src/core/kernel/tcb.py`) | `@dataclass` única que reúne todos os parâmetros configurados e o estado dinâmico de execução da tarefa. |
 | **Troca de Contexto e Despachante (*Dispatcher*)** | Cap. 5, Seção 5.2, Fig. 5.1 | `Despachante` (`src/core/kernel/despachante.py`) | Implementa exclusivamente o **mecanismo** de troca de contexto nas CPUs físicas via `salvar_contexto` (`EXECUTANDO → PRONTA` na preempção) e `restaurar_contexto` (`PRONTA → EXECUTANDO`), mantendo a tarefa sem troca de contexto quando ela permanece eleita na mesma CPU. |
-| **Política de Escalonamento Preemptivo (RM e EDF)** | Cap. 6, Seções 6.1, 6.2 e 6.4 | `Escalonador` (`src/core/kernel/escalonador.py`: `EscalonadorRM`, `EscalonadorEDF`) | Implementa a **política** de decisão (*quem* recebe a CPU) avaliando as tarefas aptas (`PRONTA` + `EXECUTANDO`) segundo RM, EDF e os 5 critérios estritos de desempate. |
+| **Política de Escalonamento Preemptivo (RM e EDF)** | Cap. 6, Seções 6.1, 6.2 e 6.4 | `Escalonador` (`src/core/kernel/escalonador.py`) e `escalonabilidade.py` | Implementa a **política** de decisão (*quem* recebe a CPU) segundo RM, EDF e os 5 critérios estritos de desempate, além do controle de admissão prévio. |
 
 ---
 
-### 3.2. GUI Modular 100% "Dummy" (*Passive View*), Sidebar `"Logs"` e DTOs Tipados
+### 3.2. GUI Modular 100% "Dummy" (*Passive View*), Log em Arquivo e DTOs Tipados
 
 1. **GUI Modular 100% *Dummy* (`src/gui/`):**
-   * Nenhum arquivo de `src/gui/` importa classes de `src/core/` ou `src/simulador/`.
+   * Nenhum arquivo de `src/gui/` importa classes de `src/core/`.
    * A interface gráfica foi decomposta em módulos especializados de baixa complexidade ciclomática:
      * `janela_app.py` (`JanelaApp`): coordena o layout principal, a barra superior de controles e a barra horizontal inferior de cartões TCB.
-     * `painel_logs.py` (`PainelLogs`): encapsula a sidebar direita retrátil **"Logs"** com tipografia compacta (`9pt`), exibindo em ordem cronológica as chamadas das funções-chave de `src/core/` em cada *tick*.
      * `modais_edicao.py` (`ModaisConfiguracao`): encapsula os diálogos modais de configuração do sistema, adição de nova tarefa e edição manual de tarefa em tempo real.
-     * `utilitarios_gui.py` (`FabricaIcones` e `GerenciadorTooltip`): isola a geração de ícones vetoriais via `Pillow` e o controle de *tooltips* internos.
-     * `desenhista_gantt.py` (`DesenhistaGantt` e `ContextoPillowGantt`): renderiza o Gráfico de Gantt no `Canvas` e exporta imagens `.png`/`.jpg` de alta resolução.
+     * `utilitarios_gui.py` (`criar_icone` e `GerenciadorTooltip`): isola a geração de ícones vetoriais via `Pillow` e o controle de *tooltips* internos.
+     * `desenhista_gantt.py` (`DesenhistaGantt`): renderiza o Gráfico de Gantt no `Canvas` e exporta imagens `.png`/`.jpg` de alta resolução.
 2. **DTOs Fortemente Tipados (`src/controlador/dtos.py`):**
-   * Toda comunicação entre `ControladorApp` e `src/gui/` ocorre por meio de objetos imutáveis `@dataclass(frozen=True)`: `DadosEdicaoTarefaDTO`, `DadosCabecalhoDTO`, `CardTCBDTO`, `SegmentoGanttDTO`, `MarcadorEventoGanttDTO`, `DadosGanttDTO`, `ChamadaFuncaoLogDTO`, `BlocoLogTickDTO` e `LogsDidaticosDTO`.
+   * Toda comunicação entre `ControladorApp` e `src/gui/` ocorre por meio de objetos imutáveis `@dataclass(frozen=True)`: `DadosEdicaoTarefaDTO`, `DadosCabecalhoDTO`, `CardTCBDTO`, `SegmentoGanttDTO`, `MarcadorEventoGanttDTO` e `DadosGanttDTO`.
 3. **Python 3.12+ Tipado e Baixa Complexidade Ciclomática:**
    * Todas as classes, atributos, parâmetros e retornos possuem anotações estáticas de tipos (`typing`), e métodos complexos foram decompostos em funções auxiliares coesas com poucos parâmetros.
 
@@ -191,19 +179,17 @@ Na revisão arquitetural do projeto, todas as classes foram auditadas quanto à 
 
 | Classe / Módulo | Status na Arquitetura | Justificativa de Coesão, Simplicidade e Desacoplamento |
 | :--- | :---: | :--- |
-| `Hardware` (`src/core/hardware/hardware.py`) | **Essencial (Mantida e Enriquecida)** | Absorveu o relógio físico (`tick_atual`), o registro da IVT (`registrar_tratador_interrupcao`) e o disparo da IRQ 0 (`gerar_interrupcao_tick`) que interrompe o `Kernel`. |
-| `CPU` (`src/core/hardware/cpu.py`) | **Essencial** | Representa cada processador ($1 \dots N$), executa o ciclo de instrução (`executar_ciclo`) e contabiliza o tempo desligado (`tempo_desligado`) exigido pelo Req. 1.2. |
-| `EstadoTarefa` (`src/core/processos/estado_tarefa.py`) | **Essencial** | `Enum` que modela os 5 estados do ciclo de vida (Maziero Cap. 4). |
-| `TCB` e `ParametrosTarefa` (`src/core/kernel/tcb.py`) | **Essencial (Unificada)** | Unificou a representação da tarefa em uma única `@dataclass` `TCB` (Req. 1.3) e introduziu o Value Object `ParametrosTarefa` para evitar listas longas de argumentos. |
-| `Escalonador` / `RM` / `EDF` (`src/core/kernel/escalonador.py`) | **Essencial (Consolidada)** | Consolida a política de escalonamento e os 5 critérios de desempate com baixa complexidade ciclomática. |
-| `GerenciadorTarefas` (`src/core/kernel/gerenciador_tarefas.py`) | **Essencial (Alta Coesão)** | Concentra o ciclo de vida das tarefas (ingressos, períodos, progresso, términos e *deadlines*) decomposto em métodos auxiliares coesos. |
+| `Hardware` e `CPU` (`src/core/hardware.py`) | **Essencial** | Gerencia o relógio global (`tick_atual`), executa o ciclo de instrução (`executar_ciclo`) em cada processador ($1 \dots N$) e contabiliza o tempo desligado (`tempo_desligado`) exigido pelo Req. 1.2. |
+| `EstadoTarefa` (`src/core/processos/estado_tarefa.py`) | **Essencial** | `Enum` que modela os estados do ciclo de vida (Maziero Cap. 4). |
+| `TCB` e `ParametrosTarefa` (`src/core/kernel/tcb.py`) | **Essencial (Unificada)** | Unificou a representação da tarefa em uma única `@dataclass` `TCB` (Req. 1.3) e introduziu o Value Object `ParametrosTarefa`. |
+| `Escalonador` (`src/core/kernel/escalonador.py`) | **Essencial (Consolidada)** | Consolida as políticas RM e EDF e os 5 critérios estritos de desempate com sorteio efetivo por vaga. |
+| `escalonabilidade.py` (`src/core/kernel/escalonabilidade.py`) | **Essencial (Etapa B)** | Valida escalonabilidade de tarefas periódicas, aperiódicas, esporádicas e servidores antes da admissão. |
+| `GerenciadorTarefas` (`src/core/kernel/gerenciador_tarefas.py`) | **Essencial (Alta Coesão)** | Concentra o ciclo de vida das tarefas e servidores (`BS`, `PS`, `DS`, `SS`), progressos, términos e *deadlines*. |
 | `Despachante` (`src/core/kernel/despachante.py`) | **Essencial (Alta Coesão)** | Focado exclusivamente no mecanismo de troca de contexto (`salvar_contexto`, `restaurar_contexto` e `despachar`). |
-| `Kernel` (`src/core/kernel/kernel.py`) | **Essencial** | Recebe diretamente a interrupção do `Hardware` (`tratar_interrupcao_relogio`), orquestrando `GerenciadorTarefas`, `Escalonador` e `Despachante`. |
-| `SistemaOperacional` (`src/core/sistema_operacional.py`) | **Essencial** | Fachada do sistema e guardião das regras semânticas de modificação em tempo real. |
-| `LeitorConfiguracao` (`src/simulador/leitor_configuracao.py`) | **Essencial (Modularizada)** | Realiza a leitura e validação do arquivo `.txt` em métodos granulares independentes do `Simulador`. |
-| `Simulador` e `GerenciadorHistorico` (`src/simulador/`) | **Essenciais** | Orquestram a linha do tempo e o padrão *Memento* (*Time-Travel*). |
-| `ControladorApp` e `dtos.py` (`src/controlador/`) | **Essenciais** | Convertem os snapshots do domínio em DTOs imutáveis para o Gráfico de Gantt, cartões TCB e painel de Logs. |
-| `JanelaApp`, `PainelLogs`, `ModaisConfiguracao`, `utilitarios_gui` e `DesenhistaGantt` (`src/gui/`) | **Essenciais (Decompostas)** | Eliminam o anti-padrão *God Class* na camada visual, separando janela principal, sidebar de logs, modais, utilitários e renderização do Gantt. |
+| `Kernel` (`src/core/kernel/kernel.py`) | **Essencial** | Coordena `GerenciadorTarefas`, `Escalonador` e `Despachante` a cada *tick* (`executar_tick`). |
+| `SistemaOperacional` (`src/core/sistema_operacional.py`) | **Essencial** | Fachada do sistema, parser de arquivos `.txt` e guardião das regras semânticas de modificação em tempo real. |
+| `ControladorApp` e `dtos.py` (`src/controlador/`) | **Essenciais** | Gerenciam a linha do tempo sem truncamento (*Time-Travel*) e convertem o estado em DTOs imutáveis. |
+| `JanelaApp`, `ModaisConfiguracao`, `utilitarios_gui` e `DesenhistaGantt` (`src/gui/`) | **Essenciais (Decompostas)** | Eliminam o anti-padrão *God Class* na camada visual mantendo isolamento *Passive View*. |
 
 ---
 

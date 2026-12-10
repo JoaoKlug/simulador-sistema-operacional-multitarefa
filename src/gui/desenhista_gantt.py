@@ -1,12 +1,13 @@
+# Renderizador unificado do Gráfico de Gantt para Canvas (tela) e Pillow (exportação PNG/JPG).
 from functools import lru_cache
-from typing import Any, List, Optional, Protocol, Set, Tuple
+from typing import AbstractSet, Any, List, Optional, Protocol, Set, Tuple
 from PIL import Image, ImageDraw, ImageFont
 from controlador.dtos import DadosGanttDTO, MarcadorEventoGanttDTO, SegmentoGanttDTO
 
 
-def _rotulo_eixo_y(id_tarefa: str) -> str:
+def _rotulo_eixo_y(id_tarefa: str, ids_existentes: AbstractSet[str] = frozenset()) -> str:
     texto = str(id_tarefa).strip()
-    return f"T{texto}" if texto.isdigit() else texto
+    return f"T{texto}" if texto.isdigit() and f"T{texto}" not in ids_existentes else texto
 
 
 def _calcular_linhas_hachura(x0: float, y0: float, x1: float, y1: float, passo: int) -> List[Tuple[float, float, float, float]]:
@@ -267,20 +268,21 @@ class DesenhistaGantt:
     def exportar_para_arquivo(self, caminho_arquivo: str, dados_gantt: DadosGanttDTO) -> None:
         if not dados_gantt.tarefas_eixo_y:
             return
-        escala = 2
         *_, largura, altura = self._dimensoes(dados_gantt)
+        escala = 1 if largura > 16000 else 2
         img = Image.new("RGBA", (largura * escala, altura * escala), (255, 255, 255, 255))
         self._renderizar(_SuperficiePillow(ImageDraw.Draw(img), escala=escala), dados_gantt)
         img.convert("RGB").save(caminho_arquivo)
 
     def _renderizar(self, sup: _SuperficieDesenho, dados: DadosGanttDTO) -> None:
         tarefas = dados.tarefas_eixo_y
+        conjunto_ids = set(tarefas)
         indice_y = {tid: i for i, tid in enumerate(tarefas)}
         passo_y, y_eixo_x, x_final, y_faixa_off, y_legenda, *_ = self._dimensoes(dados)
 
         for tid, i in indice_y.items():
             y = self.MARGEM_SUP + i * passo_y + self.ALTURA_TAREFA / 2
-            sup.texto(self.MARGEM_ESQ - 12, y, _rotulo_eixo_y(tid), cor="#111111", tam=10, negrito=True, ancora="e")
+            sup.texto(self.MARGEM_ESQ - 12, y, _rotulo_eixo_y(tid, conjunto_ids), cor="#111111", tam=10, negrito=True, ancora="e")
 
         sup.linha(self.MARGEM_ESQ, self.MARGEM_SUP - 6, self.MARGEM_ESQ, y_eixo_x, "#222222", larg=2)
         sup.linha(self.MARGEM_ESQ, y_eixo_x, x_final, y_eixo_x, "#222222", larg=2)

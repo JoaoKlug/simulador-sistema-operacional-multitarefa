@@ -1,3 +1,4 @@
+# Orquestrador do núcleo por interrupção de tick: gerência de tarefas, escalonador e despachante.
 from typing import List
 from core.hardware import Hardware
 from core.kernel.despachante import Despachante
@@ -23,15 +24,22 @@ class Kernel:
         self.escalonador = Escalonador(novo_algoritmo)
         log_core("Kernel.alterar_algoritmo", f"Política de escalonamento alterada para {self.algoritmo.upper()}.")
 
-    def _escalonar_instante(self, tick_ref: int, apenas_executando: bool = False) -> None:
+    def _escalonar_instante(
+        self,
+        tick_ref: int,
+        apenas_executando: bool = False,
+        preparar_ciclos: bool = True,
+        preservar_ps: bool = False,
+    ) -> None:
         ids_antes = [
             cpu.tcb_atual.id_tarefa
             for cpu in self.hardware.cpus
             if cpu.tcb_atual is not None and (not apenas_executando or cpu.tcb_atual.estado.name == "EXECUTANDO")
         ]
-        self.gerenciador_tarefas.preparar_inicio_intervalo(tick_ref)
+        if preparar_ciclos:
+            self.gerenciador_tarefas.preparar_inicio_intervalo(tick_ref)
         fila_cpu = self.gerenciador_tarefas.montar_fila_cpu(
-            self.escalonador, tick_ref, len(self.hardware.cpus), ids_antes
+            self.escalonador, tick_ref, len(self.hardware.cpus), ids_antes, preservar_ps=preservar_ps
         )
         self.despachante.despachar(self.hardware.cpus, fila_cpu, tick_ref, self.gerenciador_tarefas)
         self.gerenciador_tarefas.sincronizar_clientes_e_ss(self.hardware.cpus, self.escalonador, tick_ref)
@@ -51,7 +59,7 @@ class Kernel:
             f"Intervalo [{tick_inicio}, {tick_atual}) | Nas CPUs antes do tick: [{resumo_cpus}].",
         )
 
-        self._escalonar_instante(tick_inicio, apenas_executando=True)
+        self._escalonar_instante(tick_inicio, apenas_executando=True, preparar_ciclos=True, preservar_ps=False)
         self.gerenciador_tarefas.concluir_intervalo_tick(self.hardware.cpus, tick_atual)
         return tick_atual
 
@@ -59,4 +67,4 @@ class Kernel:
         if tick_atual <= 0:
             return
         log_core("Kernel.reescalonar_estado_atual", f"Reavaliando CPUs após edição manual em t={tick_atual}.")
-        self._escalonar_instante(tick_atual)
+        self._escalonar_instante(tick_atual, preparar_ciclos=False, preservar_ps=True)

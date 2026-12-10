@@ -1,8 +1,9 @@
+# Controlador MVP: gerencia snapshots de Time-Travel sem truncamento e converte o estado em DTOs.
 import copy
-from collections import deque
-from typing import Any, Callable, Deque, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 from core.kernel.tcb import TCB, chave_ordenacao_id
 from core.logger import obter_caminho_log
+from core.processos.estado_tarefa import EstadoTarefa
 from core.sistema_operacional import SistemaOperacional
 from controlador.dtos import (
     CardTCBDTO,
@@ -11,6 +12,19 @@ from controlador.dtos import (
     DadosGanttDTO,
     MarcadorEventoGanttDTO,
     SegmentoGanttDTO,
+)
+
+PALETA_CORES_SUGERIDAS: Tuple[str, ...] = (
+    "2ECC71",
+    "3498DB",
+    "E67E22",
+    "9B59B6",
+    "E74C3C",
+    "1ABC9C",
+    "F39C12",
+    "34495E",
+    "16A085",
+    "D35400",
 )
 
 
@@ -36,8 +50,6 @@ class ControladorApp:
     ALGORITMO_PADRAO: str = "rm"
     QUANTUM_PADRAO: int = 0
     QTDE_CPUS_PADRAO: int = 1
-    LIMITE_MAXIMO_TICKS: int = 1000
-    LIMITE_SNAPSHOTS: int = 1050
 
     NOMES_ALGORITMOS = {
         "rm": "Rate Monotonic",
@@ -46,7 +58,7 @@ class ControladorApp:
 
     def __init__(self) -> None:
         self.so_atual: Optional[SistemaOperacional] = None
-        self.historico: Deque[SistemaOperacional] = deque(maxlen=self.LIMITE_SNAPSHOTS)
+        self.historico: List[SistemaOperacional] = []
 
     def _executar_com_snapshot(self, acao: Callable[[SistemaOperacional], None]) -> None:
         if self.so_atual is None:
@@ -94,12 +106,7 @@ class ControladorApp:
         self._executar_com_snapshot(lambda so: so.remover_tarefa(id_tarefa))
 
     def avancar_tick(self) -> bool:
-        if (
-            not self.so_atual
-            or not self.so_atual.tem_tarefas_clientes_validas()
-            or self.so_atual.finalizado()
-            or self.so_atual.tick_atual >= self.LIMITE_MAXIMO_TICKS
-        ):
+        if not self.so_atual or not self.so_atual.tem_tarefas_clientes_validas() or self.so_atual.finalizado():
             return False
         self.historico.append(copy.deepcopy(self.so_atual))
         self.so_atual.executar_tick()
@@ -111,11 +118,30 @@ class ControladorApp:
         self.so_atual = self.historico.pop()
         return True
 
+    def _calcular_teto_execucao_completa(self) -> int:
+        if not self.so_atual:
+            return 0
+        horizonte = self.so_atual.tick_atual
+        for t in self.so_atual.tarefas:
+            if t.duracao <= 0 or t.eh_servidor or t.estado == EstadoTarefa.FINALIZADA:
+                continue
+            if t.eh_periodica:
+                horizonte = max(horizonte, t.instante_ingresso + (t.limite_execucoes + 2) * t.periodo)
+            elif t.eh_esporadica and t.eventos_esporadicos:
+                horizonte = max(horizonte, t.instante_ingresso + t.eventos_esporadicos[-1] + t.duracao * 10 + 100)
+            else:
+                horizonte = max(horizonte, t.instante_ingresso + max(t.duracao, t.prazo_relativo) * 10 + 100)
+        soma_dur = sum(t.duracao * min(10, t.limite_execucoes) for t in self.so_atual.tarefas if not t.eh_servidor)
+        return max(50_000, horizonte * 2 + soma_dur * 2)
+
     def executar_completo(self) -> bool:
         if not self.so_atual or not self.so_atual.tem_tarefas_clientes_validas():
             return True
+        if any(t.estado == EstadoTarefa.SUSPENSA and not t.eh_servidor and t.duracao > 0 for t in self.so_atual.tarefas):
+            return False
+        teto = self._calcular_teto_execucao_completa()
         while not self.so_atual.finalizado():
-            if not self.avancar_tick():
+            if self.so_atual.tick_atual >= teto or not self.avancar_tick():
                 return False
         return True
 
@@ -125,18 +151,21 @@ class ControladorApp:
     def obter_caminho_arquivo_log(self) -> str:
         return obter_caminho_log()
 
+    def _sugerir_proxima_cor(self) -> str:
+        usadas = {t.cor_hex.upper() for t in self.so_atual.tarefas if t.duracao > 0} if self.so_atual else set()
+        for cor in PALETA_CORES_SUGERIDAS:
+            if cor not in usadas:
+                return cor
+        indice = len(usadas) + 1
+        return f"{(indice * 97 + 40) % 220:02X}{(indice * 53 + 80) % 220:02X}{(indice * 131 + 120) % 220:02X}"
+
     def obter_dados_cabecalho(self) -> DadosCabecalhoDTO:
         so = self.so_atual
         algo = so.nome_algoritmo if so else self.ALGORITMO_PADRAO
         tick = so.tick_atual if so else 0
         cpus = so.qtde_cpus if so else self.QTDE_CPUS_PADRAO
         quantum = so.quantum_global if so else self.QUANTUM_PADRAO
-        pode_avancar = bool(
-            so
-            and so.tem_tarefas_clientes_validas()
-            and not so.finalizado()
-            and so.tick_atual < self.LIMITE_MAXIMO_TICKS
-        )
+        pode_avancar = bool(so and so.tem_tarefas_clientes_validas() and not so.finalizado())
         ids_num = [int(t.id_tarefa) for t in so.tarefas if t.id_tarefa.isdigit()] if so else []
         proximo_id = str(max(ids_num, default=len(so.tarefas) if so else 0) + 1)
 
@@ -151,6 +180,7 @@ class ControladorApp:
             quantum_atual=quantum,
             qtde_cpus_atual=cpus,
             proximo_id_sugerido=proximo_id,
+            proxima_cor_sugerida=self._sugerir_proxima_cor(),
         )
 
     def obter_dados_cards_tcb(self) -> List[CardTCBDTO]:

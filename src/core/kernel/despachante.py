@@ -1,3 +1,4 @@
+# Mecanismo de troca de contexto (salvar/restaurar) e alocação de tarefas nas CPUs físicas.
 from typing import Dict, List, Optional
 from core.hardware import CPU
 from core.kernel.gerenciador_tarefas import GerenciadorTarefas

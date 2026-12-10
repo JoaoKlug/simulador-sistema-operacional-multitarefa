@@ -1,3 +1,4 @@
+# Fachada do sistema operacional: leitura de configuração, admissão e edições em tempo real.
 import os
 from typing import List, Optional, Set, Tuple
 from core.hardware import CPU, Hardware
@@ -150,7 +151,7 @@ class SistemaOperacional:
         elif qtde_cpus < atual_cpus:
             for cpu_rem in self.hardware.cpus[qtde_cpus:]:
                 if cpu_rem.tcb_atual is not None:
-                    self.kernel.despachante.salvar_contexto(cpu_rem.tcb_atual, cpu_rem)
+                    self._desalocar_ocupante_cpu(cpu_rem)
             self.hardware.cpus = self.hardware.cpus[:qtde_cpus]
 
         log_core(
@@ -210,24 +211,112 @@ class SistemaOperacional:
         self.kernel.gerenciador_tarefas.eventos_tick_atual = []
         novo_estado_efetivo = self._aplicar_edicao_no_tcb(tcb, candidata, params.tempo_ja_executado, novo_estado)
 
+        if estado_anterior == EstadoTarefa.NOVA and novo_estado_efetivo in (
+            EstadoTarefa.PRONTA,
+            EstadoTarefa.EXECUTANDO,
+            EstadoTarefa.SUSPENSA,
+        ):
+            self.kernel.gerenciador_tarefas.registrar_evento(tcb.id_tarefa, self.tick_atual, "INGRESSO")
+
         log_core(
             "SistemaOperacional.modificar_tarefa",
             f"{rotulo_curto_tarefa(tcb.id_tarefa)} atualizada: {estado_anterior.value}->{novo_estado_efetivo.value} | "
             f"Exec={tcb.tempo_ja_executado}/{tcb.duracao} | P={tcb.periodo} | DL={tcb.prazo_relativo}.",
         )
 
-        if novo_estado_efetivo == EstadoTarefa.EXECUTANDO and tcb.eh_periodica and estado_anterior != EstadoTarefa.EXECUTANDO:
+        if novo_estado_efetivo == EstadoTarefa.EXECUTANDO:
+            self._forcar_execucao_manual(tcb)
+            return
+
+        tcb.forcar_execucao_tick = False
+        self._liberar_cpu_da_tarefa(tcb)
+        tcb.estado = novo_estado_efetivo
+        self.kernel.reescalonar_estado_atual(self.tick_atual)
+
+    def _obter_servidor_disponivel(self, ignorar_id: str = "") -> Optional[TCB]:
+        for s in self.tarefas:
+            if not s.eh_servidor or s.id_tarefa == ignorar_id or s.duracao <= 0:
+                continue
+            if s.instante_ingresso > self.tick_atual or s.estado in (EstadoTarefa.SUSPENSA, EstadoTarefa.FINALIZADA):
+                continue
+            if s.tipo_servidor == "BS" or s.capacidade_restante > 0 or s.estado == EstadoTarefa.NOVA:
+                return s
+        return None
+
+    def _obter_cliente_disponivel(self, ignorar_id: str = "") -> Optional[TCB]:
+        for c in self.tarefas:
+            if not (c.eh_aperiodica or c.eh_esporadica) or c.id_tarefa == ignorar_id or c.duracao <= 0:
+                continue
+            if c.estado in (EstadoTarefa.PRONTA, EstadoTarefa.EXECUTANDO):
+                return c
+            if c.estado == EstadoTarefa.NOVA and c.obter_proximo_inicio() <= self.tick_atual:
+                return c
+        return None
+
+    def _desalocar_ocupante_cpu(self, cpu: CPU) -> None:
+        ocupante = cpu.tcb_atual
+        if ocupante is None:
+            return
+        ocupante.forcar_execucao_tick = False
+        if ocupante.eh_servidor and ocupante.id_tarefa_servida:
+            cli = next((t for t in self.tarefas if t.id_tarefa == ocupante.id_tarefa_servida), None)
+            if cli is not None and cli.estado == EstadoTarefa.EXECUTANDO:
+                cli.estado = EstadoTarefa.PRONTA
+                cli.id_cpu_alocada = None
+                cli.forcar_execucao_tick = False
+            ocupante.id_tarefa_servida = None
+        self.kernel.despachante.salvar_contexto(ocupante, cpu)
+
+    def _forcar_execucao_manual(self, tcb: TCB) -> None:
+        if tcb.eh_periodica:
+            if tcb.id_cpu_alocada is not None:
+                tcb.estado = EstadoTarefa.EXECUTANDO
+                tcb.forcar_execucao_tick = True
+                return
             self._liberar_cpu_da_tarefa(tcb)
             cpu_alvo = next((c for c in self.hardware.cpus if c.tcb_atual is None), self.hardware.cpus[-1])
-            if cpu_alvo.tcb_atual is not None and cpu_alvo.tcb_atual.id_tarefa != tcb.id_tarefa:
-                self.kernel.despachante.salvar_contexto(cpu_alvo.tcb_atual, cpu_alvo)
+            self._desalocar_ocupante_cpu(cpu_alvo)
+            tcb.forcar_execucao_tick = True
             self.kernel.despachante.restaurar_contexto(tcb, cpu_alvo)
             return
 
-        if novo_estado_efetivo != EstadoTarefa.EXECUTANDO or not (tcb.eh_periodica or tcb.eh_servidor):
+        if tcb.eh_servidor:
+            cli = self._obter_cliente_disponivel()
+            if cli is None:
+                raise ValueError(
+                    f"Modificação inválida: o servidor '{tcb.id_tarefa}' requer ao menos uma tarefa aperiódica/esporádica pronta."
+                )
+            if cli.estado == EstadoTarefa.NOVA:
+                self.kernel.gerenciador_tarefas.ativar_no_ciclo(cli, cli.obter_proximo_inicio(), self.tick_atual)
             self._liberar_cpu_da_tarefa(tcb)
-        tcb.estado = novo_estado_efetivo
-        self.kernel.reescalonar_estado_atual(self.tick_atual)
+            self._liberar_cpu_da_tarefa(cli)
+            cpu_alvo = next((c for c in self.hardware.cpus if c.tcb_atual is None), self.hardware.cpus[-1])
+            self._desalocar_ocupante_cpu(cpu_alvo)
+            tcb.id_tarefa_servida = cli.id_tarefa
+            tcb.forcar_execucao_tick = True
+            cli.forcar_execucao_tick = True
+            self.kernel.despachante.restaurar_contexto(tcb, cpu_alvo)
+            cli.estado = EstadoTarefa.EXECUTANDO
+            cli.id_cpu_alocada = cpu_alvo.id_cpu
+            return
+
+        srv = self._obter_servidor_disponivel()
+        if srv is None:
+            raise ValueError(
+                f"Modificação inválida: não há servidor ativo com capacidade disponível no Tick {self.tick_atual} para executar '{tcb.id_tarefa}'."
+            )
+        if srv.estado == EstadoTarefa.NOVA:
+            self.kernel.gerenciador_tarefas.ativar_no_ciclo(srv, srv.instante_ingresso, self.tick_atual)
+        self._liberar_cpu_da_tarefa(tcb)
+        self._liberar_cpu_da_tarefa(srv)
+        cpu_alvo = next((c for c in self.hardware.cpus if c.tcb_atual is None), self.hardware.cpus[-1])
+        self._desalocar_ocupante_cpu(cpu_alvo)
+        srv.id_tarefa_servida = tcb.id_tarefa
+        srv.forcar_execucao_tick = True
+        tcb.forcar_execucao_tick = True
+        self.kernel.despachante.restaurar_contexto(srv, cpu_alvo)
+        tcb.estado = EstadoTarefa.EXECUTANDO
+        tcb.id_cpu_alocada = cpu_alvo.id_cpu
 
     def _buscar_tarefa(self, id_tarefa: str) -> TCB:
         id_norm = normalizar_id_tarefa(id_tarefa)
@@ -266,12 +355,21 @@ class SistemaOperacional:
             raise ValueError(f"Modificação inválida: a Tarefa {tcb.id_tarefa} já concluiu todas as suas execuções.")
         if (
             novo_estado in (EstadoTarefa.PRONTA, EstadoTarefa.EXECUTANDO, EstadoTarefa.SUSPENSA)
-            and not tcb.eh_servidor
+            and candidata.tipo_servidor != "BS"
             and tempo_ja_executado >= candidata.duracao
         ):
             raise ValueError(
                 f"Modificação inválida: a Execução Atual ({tempo_ja_executado}) deve ser menor que a Duração ({candidata.duracao})."
             )
+        if novo_estado == EstadoTarefa.EXECUTANDO:
+            if (candidata.eh_aperiodica or candidata.eh_esporadica) and self._obter_servidor_disponivel() is None:
+                raise ValueError(
+                    f"Modificação inválida: não há servidor ativo com capacidade disponível no Tick {self.tick_atual} para executar '{tcb.id_tarefa}'."
+                )
+            if candidata.eh_servidor and self._obter_cliente_disponivel() is None:
+                raise ValueError(
+                    f"Modificação inválida: o servidor '{tcb.id_tarefa}' requer ao menos uma tarefa aperiódica/esporádica pronta."
+                )
 
     def _aplicar_edicao_no_tcb(
         self,
@@ -349,6 +447,15 @@ class SistemaOperacional:
         return novo_estado
 
     def _liberar_cpu_da_tarefa(self, tcb: TCB) -> None:
+        if tcb.eh_servidor and tcb.id_tarefa_servida:
+            cli = next((t for t in self.tarefas if t.id_tarefa == tcb.id_tarefa_servida), None)
+            if cli is not None and cli.estado == EstadoTarefa.EXECUTANDO:
+                cli.estado = EstadoTarefa.PRONTA
+                cli.id_cpu_alocada = None
+                cli.forcar_execucao_tick = False
+        for srv in self.tarefas:
+            if srv.eh_servidor and srv.id_tarefa_servida == tcb.id_tarefa:
+                srv.id_tarefa_servida = None
         for cpu in self.hardware.cpus:
             if cpu.tcb_atual is not None and cpu.tcb_atual.id_tarefa == tcb.id_tarefa:
                 cpu.liberar()

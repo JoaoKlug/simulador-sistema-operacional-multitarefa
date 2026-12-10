@@ -1,3 +1,4 @@
+# Janela principal CustomTkinter (Passive View): controles de tempo, área do Gantt e cartões TCB.
 import os
 from typing import List
 import customtkinter as ctk
@@ -194,8 +195,8 @@ class JanelaApp(ctk.CTk):
     def acao_executar_completo(self) -> None:
         if not self.controlador.executar_completo():
             messagebox.showwarning(
-                "Limite de Segurança",
-                "O limite máximo de ticks foi atingido antes da conclusão de todas as tarefas.",
+                "Execução Interrompida",
+                "A simulação não pôde concluir automaticamente (verifique se há tarefa suspensa ou teto de segurança atingido).",
             )
         self.atualizar_interface()
 

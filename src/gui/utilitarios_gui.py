@@ -1,3 +1,4 @@
+# Utilitários visuais da GUI: geração vetorial de ícones via Pillow e gerenciador de tooltips.
 from functools import lru_cache
 from typing import Optional, Tuple
 import customtkinter as ctk

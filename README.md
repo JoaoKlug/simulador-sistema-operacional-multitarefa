@@ -18,15 +18,15 @@ O projeto implementa os requisitos dos **Projetos A e B** especificados pelo **P
   * Suporte a tarefas aperiódicas (`periodo == 0`), esporádicas (`periodo < 0` com validação de intervalo mínimo em `lista_eventos`) e servidores periódicos (`BSxx`, `PSxx`, `DSxx` e `SSxx`).
   * Teste de escalonabilidade antes da admissão de qualquer tarefa, bloqueando individualmente apenas tarefas não escalonáveis.
   * Diferenciação visual no Gráfico de Gantt entre tarefas periódicas (sólido), servidores (hachura diagonal `///`) e tarefas aperiódicas/esporádicas (borda tracejada espessa).
-* **Hardware Físico com Temporizador, IVT e Interrupção (IRQ 0):**
-  * A classe `Hardware` agrega os processadores (`CPU` $1 \dots N$) e o relógio físico, mantendo o registro da rotina de tratamento na Tabela de Interrupções (IVT) e disparando autonomamente a interrupção de *tick* (`gerar_interrupcao_tick`) para o `Kernel`.
-  * Minimização de ociosidade com fila global de prontos, execução de ciclo de instrução pela própria `CPU` (`executar_ciclo`), desligamento automático de CPUs sem tarefas (`registrar_ociosidade`) e exibição do tempo desligado no Gráfico de Gantt (`CPU OFF`).
-* **Modo *Debugger* (*Time-Travel*), Sidebar Direita `"Logs"` e Edição em Tempo Real:**
-  * Avance e retroceda *ticks* livremente (Padrão *Memento*).
-  * **Sidebar retrátil `"Logs"` à direita:** Exibe em ordem cronológica as chamadas das funções-chave de `src/core/` (`Hardware.gerar_interrupcao_tick`, `Kernel.tratar_interrupcao_relogio`, `GerenciadorTarefas.preparar_inicio_intervalo`, `Escalonador.eleger`, `Despachante.despachar` com `salvar_contexto`/`restaurar_contexto`, `CPU.executar_ciclo` e `GerenciadorTarefas.concluir_intervalo_tick`).
+* **Hardware Físico com Temporizador e CPUs Simétricas:**
+  * A classe `Hardware` agrega os processadores (`CPU` $1 \dots N$) e o relógio global por *ticks* (`avancar_relogio`), coordenada a cada pulso pelo `Kernel` (`executar_tick`).
+  * Minimização de ociosidade com fila global de prontos, execução de ciclo de instrução pela própria `CPU` (`executar_ciclo`), desligamento automático de CPUs sem tarefas e exibição do tempo desligado no Gráfico de Gantt (`CPU OFF`).
+* **Modo *Debugger* (*Time-Travel*), Arquivo de Log (`log_so.txt`) e Edição em Tempo Real:**
+  * Avance e retroceda *ticks* livremente (histórico integral de snapshots no `ControladorApp`).
+  * **Rastreamento detalhado em `log_so.txt`:** Registra em ordem cronológica as decisões das funções-chave de `src/core/` (`Kernel.executar_tick`, `GerenciadorTarefas.preparar_inicio_intervalo`, `Escalonador.eleger`, `Despachante.despachar` com `salvar_contexto`/`restaurar_contexto`, `CPU.executar_ciclo` e `GerenciadorTarefas.concluir_intervalo_tick`).
   * Modifique manualmente o **estado** (`NOVA`, `PRONTA`, `EXECUTANDO`, `SUSPENSA`, `AGUARDANDO`, `FINALIZADA`) ou os **parâmetros** de qualquer tarefa em qualquer passo da simulação, com validação semântica e mensagens claras de erro.
 * **Gráfico de Gantt Completo, Barra Inferior de TCBs e Exportação PNG:**
-  * O Gráfico de Gantt e a barra horizontal de cartões TCB ficam à esquerda, acompanhados pela sidebar retrátil **"Logs"** à direita.
+  * O Gráfico de Gantt ocupa a área central superior e a barra horizontal de cartões TCB fica na parte inferior.
   * Representação de tarefas em execução (cor sólida + CPU), prontas (branco/vazado), suspensas (preto pontilhado), marcadores exatos de ingresso ($\downarrow$), término ($\uparrow$), perda de *deadline* (`!`), sorteio ($\diamond$) e legenda integrada.
   * Exportação de toda a simulação em imagem `.png` de alta resolução via `Pillow`.
 

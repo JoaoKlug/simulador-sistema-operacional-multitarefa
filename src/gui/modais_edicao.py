@@ -1,3 +1,4 @@
+# Diálogos modais para configuração global do sistema e criação/edição manual de tarefas.
 from typing import Any, Callable, Dict, List, Tuple
 import customtkinter as ctk
 from tkinter import messagebox
@@ -66,7 +67,7 @@ class ModaisConfiguracao:
             frame,
             [
                 ("ID da Tarefa:", cab.proximo_id_sugerido),
-                ("Cor Hexadecimal:", "2ECC71"),
+                ("Cor Hexadecimal:", cab.proxima_cor_sugerida),
                 ("Ingresso:", "0"),
                 ("Duração:", "2"),
                 ("Período (0=Aper, <0=Esp):", "8"),
